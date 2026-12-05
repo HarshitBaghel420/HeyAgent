@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from heyagent.agents.activity import describe_tool
 from heyagent.agents.base import CliAgent
 from heyagent.prompts import first_turn_wrapper
 
@@ -35,6 +36,11 @@ class OpenCodeAgent(CliAgent):
             part = obj.get("part") or {}
             text = part.get("text") if isinstance(part, dict) else None
             return text or None
+        if kind == "tool_use":
+            part = obj.get("part") or {}
+            st = part.get("state") or {}
+            state["activity"](describe_tool(part.get("tool", ""), st.get("input") if isinstance(st, dict) else None))
+            return None
         if kind == "error":
             err = obj.get("error")
             state["error"] = str(err.get("message") if isinstance(err, dict) else err or "opencode error")

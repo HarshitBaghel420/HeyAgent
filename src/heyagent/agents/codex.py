@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from heyagent.agents.activity import describe_tool
 from heyagent.agents.base import CliAgent
 from heyagent.prompts import first_turn_wrapper
 
@@ -27,6 +28,19 @@ class CodexAgent(CliAgent):
         kind = obj.get("type")
         if kind == "thread.started" and obj.get("thread_id"):
             state["session_id"] = obj["thread_id"]
+        elif kind == "item.started":
+            item = obj.get("item") or {}
+            t = item.get("type")
+            if t == "command_execution":
+                state["activity"](describe_tool("bash", {"command": item.get("command")}))
+            elif t == "file_change":
+                changes = item.get("changes") or []
+                path = changes[0].get("path") if changes and isinstance(changes[0], dict) else None
+                state["activity"](describe_tool("edit", {"path": path}))
+            elif t == "mcp_tool_call":
+                state["activity"](f"Using {item.get('server', 'a tool')}: {item.get('tool', '')}".strip(": "))
+            elif t == "web_search":
+                state["activity"](describe_tool("web_search", {"query": item.get("query")}))
         elif kind == "item.completed":
             item = obj.get("item") or {}
             if item.get("type") == "agent_message" and item.get("text"):

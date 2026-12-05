@@ -25,7 +25,12 @@ AGENT_TYPES: dict[str, type[Agent]] = {
 
 def build_agents(cfg: dict[str, Any], sessions: SessionStore) -> dict[str, Agent]:
     agents: dict[str, Agent] = {}
+    defaults = {
+        "approvals": cfg.get("general", {}).get("approvals", "voice"),
+        "approval_timeout": cfg.get("general", {}).get("approval_timeout", 90),
+    }
     for name, acfg in cfg.get("agents", {}).items():
+        acfg = {**defaults, **acfg}
         type_name = acfg.get("type", name)
         cls = AGENT_TYPES.get(type_name)
         if cls is None:

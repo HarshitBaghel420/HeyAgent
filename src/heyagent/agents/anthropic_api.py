@@ -49,7 +49,7 @@ class AnthropicAgent(Agent):
             return True, "no ANTHROPIC_API_KEY set (an `ant auth login` profile also works)"
         return True, "ok"
 
-    def ask(self, text: str, on_chunk: ChunkCallback | None = None) -> str:
+    def ask(self, text: str, on_chunk: ChunkCallback | None = None, on_activity=None) -> str:  # noqa: ANN001
         try:
             import anthropic
         except ImportError as e:

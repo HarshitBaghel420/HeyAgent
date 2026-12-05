@@ -26,6 +26,10 @@ DEFAULTS: dict[str, Any] = {
         "thinking_filler_after": 2.5,
         "thinking_fillers": ["One sec.", "Let me check.", "Give me a moment."],
         "chimes": True,
+        # Ask out loud before an agent runs commands or edits files ("voice") or leave it to the
+        # agent's own permission settings ("off"). Voice approvals currently work with Claude Code.
+        "approvals": "voice",
+        "approval_timeout": 90,
         "control_port": 47821,
     },
     "audio": {
@@ -164,6 +168,7 @@ TEMPLATE = '''# HeyAgent configuration. Everything here is optional; delete what
 default_agent = "claude"
 conversation_timeout = 12.0   # seconds HeyAgent keeps listening after a reply
 barge_in = true               # talk over the agent to interrupt it (best with headphones)
+approvals = "voice"           # Claude Code asks "okay to run npm test?" and you answer yes / no / always
 
 [audio]
 # input_device = "Microphone (USB)"   # run `heyagent devices` to list names or numbers

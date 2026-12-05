@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from heyagent.agents import Agent, AgentError, build_agents
+from heyagent.agents.activity import as_request
 from heyagent.events import EventBus
 from heyagent.sessions import SessionStore
 from heyagent.speech.audio import Microphone, Player, Speaker, chime, pick
@@ -24,6 +25,26 @@ from heyagent.speech.stt import STT, build_stt
 from heyagent.speech.tts import TTS, agent_voice, build_tts
 from heyagent.speech.vad import Segmenter, rms
 from heyagent.speech.wake import OpenWakeWordDetector, is_end_phrase, match_wake
+
+YES_WORDS = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "approve", "approved", "allow", "fine", "alright",
+             "affirmative", "please", "correct", "absolutely", "definitely", "go", "proceed", "continue", "do"}
+NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "deny", "denied", "wait", "hold", "negative",
+            "never", "skip"}
+ALWAYS_PHRASES = ("always", "don't ask", "dont ask", "every time", "for the rest", "stop asking")
+
+
+def classify_approval(text: str) -> str | None:
+    """'yes' / 'sure, go ahead' -> allow, 'no wait' -> deny, 'yes always' -> always, else None."""
+    low = text.lower().replace("’", "'")
+    words = [w.strip(".,!?;:\"'") for w in low.split()]
+    if any(p in low for p in ALWAYS_PHRASES) and not low.startswith(("no", "nope", "nah")):
+        return "always"
+    if any(w in NO_WORDS for w in words):
+        return "deny"
+    if any(w in YES_WORDS for w in words):
+        return "allow"
+    return None
+
 
 GOODBYES = ["Talk soon.", "Okay, I'm here if you need me.", "Catch you later."]
 ACKS = ["Yeah?", "I'm here.", "What's up?", "Go ahead."]
@@ -50,6 +71,8 @@ class Engine:
         self._turn_agent: Agent | None = None
         self._last_activity = time.monotonic()
         self._pending_text: list[str] = []
+        self._approvals: list[dict[str, Any]] = []  # queued approval requests, first is current
+        self._always: dict[str, set[str]] = {}  # agent -> tools the user said "always" to this call
         self._level_t = 0.0
 
         a = cfg["audio"]
@@ -166,6 +189,17 @@ class Engine:
             voice = cmd.get("voice") or self.voice_for(agent)
             self.speaker.stop()
             self.speaker.say(cmd.get("text") or f"Hi, I'm {voice}. This is how I sound on a call.", voice)
+        elif c == "approval_request":
+            self._approval_request(cmd)
+        elif c == "approval_decide":
+            self._approval_resolve(cmd.get("id"), cmd.get("decision", "deny"))
+        elif c == "approval_cancel":
+            if self._approvals and self._approvals[0].get("id") == cmd.get("id"):
+                self._approvals.pop(0)
+                self.bus.emit("approval_result", id=cmd.get("id"), decision="timeout")
+                self._next_approval()
+            else:
+                self._approvals = [a for a in self._approvals if a.get("id") != cmd.get("id")]
         elif c == "set_voice":
             voice = cmd.get("voice")
             if agent in self.agents and voice:
@@ -183,6 +217,55 @@ class Engine:
             self.bus.emit("snapshot", **self.snapshot())
         elif c == "shutdown":
             self._stop.set()
+
+    # ------------------------------------------------------------- approvals
+    def _approval_request(self, req: dict[str, Any]) -> None:
+        agent = req.get("agent") or self.active or self.selected
+        req["agent"] = agent
+        if req.get("tool") in self._always.get(agent, set()):
+            self.bus.emit("approval_result", id=req.get("id"), decision="allow", auto=True)
+            self.bus.emit("activity", agent=agent, text=f"{req.get('summary')} (auto-approved)")
+            return
+        self._approvals.append(req)
+        if len(self._approvals) == 1:
+            self._ask_current_approval()
+
+    def _ask_current_approval(self) -> None:
+        req = self._approvals[0]
+        agent = req["agent"]
+        label = self.agents[agent].label if agent in self.agents else agent
+        summary = str(req.get("summary") or f"use {req.get('tool')}")
+        question = f"{label} wants to {as_request(summary)}. Is that okay?"
+        self.bus.emit("approval", id=req.get("id"), agent=agent, label=label, tool=req.get("tool"),
+                      summary=summary, detail=req.get("detail", ""))
+        if self.active is None and agent in self.agents:
+            self._start_conversation(agent, greet=False)
+        self.speaker.say(question, self.voice_for(agent))
+        self._last_activity = time.monotonic()
+
+    def _approval_resolve(self, rid: str | None, decision: str) -> None:
+        if not self._approvals:
+            return
+        idx = next((i for i, a in enumerate(self._approvals) if a.get("id") == rid), 0 if rid is None else -1)
+        if idx < 0:
+            return
+        req = self._approvals.pop(idx)
+        agent = req["agent"]
+        if decision == "always":
+            self._always.setdefault(agent, set()).add(req.get("tool"))
+        message = None
+        if decision == "deny":
+            message = "The user said no. Ask them what they'd like instead."
+        self.bus.emit("approval_result", id=req.get("id"), agent=agent, decision=decision, message=message)
+        self.speaker.say({"allow": "Okay.", "always": "Okay, I won't ask again this call.",
+                          "deny": "Got it, I won't."}.get(decision, "Okay."), self.voice_for(agent))
+        self._last_activity = time.monotonic()
+        if idx == 0:
+            self._next_approval()
+
+    def _next_approval(self) -> None:
+        if self._approvals:
+            self._ask_current_approval()
 
     # ---------------------------------------------------------- conversation
     def _start_conversation(self, agent: str, greet: bool = True, chime_: bool = True) -> None:
@@ -204,6 +287,7 @@ class Engine:
         if say_bye:
             self.speaker.say(pick(GOODBYES))
         self.bus.emit("sleep", agent=self.active)
+        self._always.pop(self.active, None)
         self.active = None
         self._chime("sleep")
         self._set_state("idle")
@@ -238,7 +322,10 @@ class Engine:
 
         started = time.monotonic()
         try:
-            reply = agent.ask(text, on_chunk=on_chunk)
+            def on_activity(desc: str) -> None:
+                self.bus.emit("activity", agent=agent.name, text=desc)
+
+            reply = agent.ask(text, on_chunk=on_chunk, on_activity=on_activity)
             self.speaker.flush(voice)
             self.bus.emit("transcript", role="agent", agent=agent.name, text=reply,
                           seconds=round(time.monotonic() - started, 1), session=agent.session_id)
@@ -263,6 +350,17 @@ class Engine:
     def _on_utterance(self, audio: np.ndarray) -> None:
         sr = self.cfg["audio"]["sample_rate"]
         w = self.cfg["wake"]
+        if self._approvals:
+            text = self.stt.transcribe(audio, sr)
+            if not text:
+                return
+            self.bus.emit("transcript", role="user", agent=self._approvals[0]["agent"], text=text)
+            decision = classify_approval(text)
+            if decision:
+                self._approval_resolve(self._approvals[0].get("id"), decision)
+            else:
+                self.speaker.say("Sorry, was that a yes or a no?", self.voice_for(self._approvals[0]["agent"]))
+            return
         if self.active is None:
             if w["engine"] != "whisper":
                 return
@@ -310,6 +408,10 @@ class Engine:
     def _tick_state(self) -> None:
         thinking = bool(self._turn_thread and self._turn_thread.is_alive())
         speaking = self.speaker.busy
+        if self._approvals:
+            self._set_state("approval")
+            self._last_activity = time.monotonic()
+            return
         if self.active is None:
             if not speaking and self.state != "idle":
                 self._set_state("idle")

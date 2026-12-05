@@ -6,6 +6,7 @@ import json
 import subprocess
 from typing import Any
 
+from heyagent.agents.activity import describe_tool
 from heyagent.agents.base import CliAgent
 from heyagent.prompts import first_turn_wrapper
 
@@ -55,15 +56,18 @@ class ClineAgent(CliAgent):
                 state["final"] = obj["text"]
         elif kind == "agent_event":
             ev = obj.get("event") or {}
+            tool = ev.get("toolName") or ev.get("tool") or ev.get("name")
+            if tool and ev.get("type") in ("tool_call", "tool_use", "tool_start", "tool_call_start"):
+                state["activity"](describe_tool(str(tool), ev.get("input") or ev.get("args") or ev.get("parameters")))
             if ev.get("type") == "done" and isinstance(ev.get("text"), str) and not state["final"]:
                 state["final"] = ev["text"]
         elif kind == "error":
             state["error"] = str(obj.get("message") or "cline error")
         return None
 
-    def ask(self, text, on_chunk=None):  # noqa: ANN001
+    def ask(self, text, on_chunk=None, on_activity=None):  # noqa: ANN001
         had_session = self.session_id
-        reply = super().ask(text, on_chunk)
+        reply = super().ask(text, on_chunk, on_activity)
         if not had_session and not self.session_id:
             # The id isn't always in the run output; ask Cline's history for the newest session.
             sid = self._latest_session_id()

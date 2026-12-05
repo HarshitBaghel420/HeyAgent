@@ -16,6 +16,7 @@ from heyagent.prompts import VOICE_CALL_PROMPT
 from heyagent.sessions import SessionStore
 
 ChunkCallback = Callable[[str], None]
+ActivityCallback = Callable[[str], None]
 
 
 class AgentError(RuntimeError):
@@ -41,8 +42,12 @@ class Agent(ABC):
         self.sessions.reset(self.name)
 
     @abstractmethod
-    def ask(self, text: str, on_chunk: ChunkCallback | None = None) -> str:
-        """Send one user turn and return the full reply. Call on_chunk with text as it arrives."""
+    def ask(self, text: str, on_chunk: ChunkCallback | None = None,
+            on_activity: ActivityCallback | None = None) -> str:
+        """Send one user turn and return the full reply.
+
+        on_chunk gets reply text as it arrives; on_activity gets short tool-call descriptions.
+        """
 
     def cancel(self) -> None:
         """Stop an in-flight turn if possible."""
@@ -88,7 +93,11 @@ class CliAgent(Agent):
             return False, f"'{self.command}' not found on PATH"
         return True, exe
 
-    def ask(self, text: str, on_chunk: ChunkCallback | None = None) -> str:
+    def extra_env(self) -> dict[str, str]:
+        return {}
+
+    def ask(self, text: str, on_chunk: ChunkCallback | None = None,
+            on_activity: ActivityCallback | None = None) -> str:
         exe = self.resolve_executable()
         if not exe:
             raise AgentError(f"{self.label}: '{self.command}' is not installed or not on PATH")
@@ -98,8 +107,10 @@ class CliAgent(Agent):
         creationflags = 0
         if sys.platform == "win32":
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        env = {**os.environ, "HEYAGENT_AGENT": self.name, **self.extra_env()}
         proc = subprocess.Popen(
             args,
+            env=env,
             cwd=self.workdir if os.path.isdir(self.workdir) else None,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -117,7 +128,8 @@ class CliAgent(Agent):
         stderr_buf: list[str] = []
         err_thread = threading.Thread(target=lambda: stderr_buf.append(proc.stderr.read()), daemon=True)
         err_thread.start()
-        state: dict[str, Any] = {"spoken": [], "final": None, "session_id": None, "error": None}
+        state: dict[str, Any] = {"spoken": [], "final": None, "session_id": None, "error": None,
+                                 "activity": on_activity or (lambda _s: None)}
         try:
             assert proc.stdin is not None and proc.stdout is not None
             proc.stdin.write(stdin_text)

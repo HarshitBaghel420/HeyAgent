@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from heyagent.agents.activity import describe_tool
 from heyagent.agents.base import CliAgent
 from heyagent.prompts import first_turn_wrapper
 
@@ -32,6 +33,8 @@ class GeminiAgent(CliAgent):
             if isinstance(content, str) and content:
                 # Deltas are spoken as they come; the speaker joins them into sentences.
                 return content
+        elif kind == "tool_use":
+            state["activity"](describe_tool(obj.get("tool_name", ""), obj.get("parameters")))
         elif kind == "error" and obj.get("severity") != "warning":
             state["error"] = str(obj.get("message") or "gemini error")
         elif kind == "result":

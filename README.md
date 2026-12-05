@@ -37,9 +37,10 @@ The first run downloads the speech models once (Whisper `tiny.en` + `base.en`, a
 1. **Idle:** HeyAgent listens with a cheap loudness check. When someone speaks, a tiny local Whisper model checks whether it started with "Hey Claude / Codex / Gemini" (it also accepts common mishearings like "hey cloud").
 2. **Wake:** a soft chime plays. If you said more ("Hey Codex, run the tests"), that goes straight to the agent. If you only said the wake word, the agent answers "Yeah?".
 3. **Talking:** your speech is transcribed and sent to that agent's session. Its reply is spoken sentence by sentence as it streams in. If the agent takes a while, it says "One sec." so you know it heard you.
-4. **Interrupt:** start talking while it speaks and it stops to listen (barge-in, best with headphones), or press `Esc` in the TUI.
-5. **Switch:** say "Hey Gemini" mid-call to hand over to another agent.
-6. **Hang up:** say "bye" or "that's all", or just stay quiet for 12 seconds.
+4. **Tools and approvals:** the agent uses all its normal tools (editing files, running commands, MCP servers). You see each step live in the TUI ("Running npm test", "Editing auth.py"). Before Claude Code runs a command or changes a file, it asks out loud, for example "Claude wants to run npm install. Is that okay?" Say **"yes"**, **"no"** or **"yes, always"** (allows that tool for the rest of the call), or press Y / A / N on the card that pops up.
+5. **Interrupt:** start talking while it speaks and it stops to listen (barge-in, best with headphones), or press `Esc` in the TUI.
+6. **Switch:** say "Hey Gemini" mid-call to hand over to another agent.
+7. **Hang up:** say "bye" or "that's all", or just stay quiet for 12 seconds.
 
 ## Commands
 
@@ -62,6 +63,10 @@ A live voice visualizer shows what HeyAgent is doing (sleeping, listening, heari
 | Thinking | Voice picker |
 |---|---|
 | ![thinking](docs/tui-thinking.png) | ![voices](docs/tui-voices.png) |
+
+| Live tool activity | Voice approval |
+|---|---|
+| ![activity](docs/tui-activity.png) | ![approval](docs/tui-approval.png) |
 
 ### TUI keys
 
@@ -197,9 +202,11 @@ wake_words = ["jarvis"]
 voice = "bm_george"
 ```
 
-### Permissions
+### Permissions and voice approvals
 
-Agents run headless, so they can't stop to ask you to approve a tool. By default Claude Code, Codex and Gemini only do what their own settings already allow (reading, mostly). To let an agent edit files or run commands by voice, pass its usual flags in `extra_args`, for example `["--permission-mode", "acceptEdits"]` for Claude Code, `["--full-auto"]` for Codex or `["--approval-mode", "auto_edit"]` for Gemini, or `["--auto"]` for OpenCode. Only do this in folders you're happy for it to change.
+**Claude Code** asks you by voice before it runs commands, edits or writes files, fetches web pages or uses MCP tools (`approvals = "voice"`, the default). HeyAgent does this with a Claude Code `PreToolUse` hook that it passes with `--settings`, so your own settings and hooks still apply. Harmless commands like `git status` or `ls` don't ask. If the HeyAgent daemon isn't running, the hook stays out of the way. Turn it off with `approvals = "off"` under `[general]` or per agent, and change how long it waits for your answer with `approval_timeout` (seconds, default 90; no answer counts as "no").
+
+The other CLIs (Codex, Gemini, OpenCode, Cline) don't offer a way for another program to answer their permission prompts in headless mode yet, so for them HeyAgent follows their own permission settings. By default Claude Code, Codex and Gemini only do what their own settings already allow (reading, mostly). To let an agent edit files or run commands by voice, pass its usual flags in `extra_args`, for example `["--permission-mode", "acceptEdits"]` for Claude Code, `["--full-auto"]` for Codex or `["--approval-mode", "auto_edit"]` for Gemini, or `["--auto"]` for OpenCode. Only do this in folders you're happy for it to change.
 
 **Heads up about Cline:** when it runs headless, Cline auto-approves everything ("yolo" mode) by default. Point its `workdir` at a project you trust, or add `extra_args = ["--auto-approve", "false"]`.
 
@@ -234,6 +241,8 @@ src/heyagent/
   speech/stt.py      faster-whisper (local) / OpenAI (cloud)
   speech/tts.py      Kokoro / Piper / system voice (local), OpenAI / ElevenLabs (cloud)
   speech/audio.py    mic capture, interruptible playback, sentence streaming
+  approve.py         Claude Code hook that turns permission prompts into spoken yes/no questions
+  agents/activity.py turns tool calls into short lines like "Running npm test"
   control.py         localhost JSON-lines channel between daemon and TUI (token protected)
   tui.py             Textual interface
 ```

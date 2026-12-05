@@ -16,7 +16,11 @@ def test_build_args():
     store = SessionStore()
     c = ClaudeCodeAgent("claude", {}, store)
     assert c.build_args(None)[:4] == ["-p", "--output-format", "stream-json", "--verbose"]
-    assert c.build_args("abc")[-2:] == ["--resume", "abc"]
+    args = c.build_args("abc")
+    assert args[args.index("--resume") + 1] == "abc"
+    assert "--settings" in args  # voice approvals hook is on by default
+    off = ClaudeCodeAgent("claude", {"approvals": "off"}, store)
+    assert "--settings" not in off.build_args(None)
     x = CodexAgent("codex", {}, store)
     assert x.build_args(None) == ["exec", "--json", "--skip-git-repo-check", "-"]
     assert x.build_args("t1") == ["exec", "--json", "--skip-git-repo-check", "resume", "t1", "-"]

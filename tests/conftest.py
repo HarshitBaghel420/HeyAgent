@@ -29,23 +29,27 @@ sid = resumed or "sess-123"
 reply = "You said: " + prompt.strip().splitlines()[-1] + ". Anything else?"
 if kind == "claude":
     print(json.dumps({{"type": "system", "subtype": "init", "session_id": sid}}))
+    print(json.dumps({{"type": "assistant", "session_id": sid, "message": {{"content": [{{"type": "tool_use", "name": "Bash", "input": {{"command": "npm test"}}}}]}}}}))
     print(json.dumps({{"type": "assistant", "session_id": sid, "message": {{"content": [{{"type": "text", "text": reply}}]}}}}))
     print(json.dumps({{"type": "result", "subtype": "success", "result": reply, "session_id": sid, "is_error": False}}))
 elif kind == "codex":
     if not resumed:
         print(json.dumps({{"type": "thread.started", "thread_id": sid}}))
     print(json.dumps({{"type": "item.completed", "item": {{"id": "1", "type": "reasoning", "text": "hmm"}}}}))
+    print(json.dumps({{"type": "item.started", "item": {{"id": "3", "type": "command_execution", "command": "pytest -q"}}}}))
     print(json.dumps({{"type": "item.completed", "item": {{"id": "2", "type": "agent_message", "text": reply}}}}))
     print(json.dumps({{"type": "turn.completed"}}))
 elif kind == "gemini":
     print(json.dumps({{"type": "init", "session_id": sid, "model": "x"}}))
     half = len(reply) // 2
     print(json.dumps({{"type": "message", "role": "user", "content": prompt}}))
+    print(json.dumps({{"type": "tool_use", "tool_name": "read_file", "parameters": {{"absolute_path": "/x/README.md"}}}}))
     print(json.dumps({{"type": "message", "role": "assistant", "content": reply[:half], "delta": True}}))
     print(json.dumps({{"type": "message", "role": "assistant", "content": reply[half:], "delta": True}}))
     print(json.dumps({{"type": "result", "status": "success"}}))
 elif kind == "opencode":
     print(json.dumps({{"type": "step_start", "timestamp": 1, "sessionID": sid}}))
+    print(json.dumps({{"type": "tool_use", "timestamp": 1, "sessionID": sid, "part": {{"tool": "edit", "state": {{"input": {{"filePath": "/x/app.py"}}}}}}}}))
     print(json.dumps({{"type": "text", "timestamp": 2, "sessionID": sid, "part": {{"type": "text", "text": reply[:10]}}}}))
     print(json.dumps({{"type": "text", "timestamp": 3, "sessionID": sid, "part": {{"type": "text", "text": reply[10:]}}}}))
 elif kind == "cline":

@@ -20,6 +20,7 @@ from textual.screen import ModalScreen
 from textual.widget import Widget
 from textual.widgets import Footer, Input, Label, ListItem, ListView, RichLog, Static
 
+from heyagent.agents.activity import as_request
 from heyagent.control import ControlClient, daemon_running
 
 # --------------------------------------------------------------------------- palette
@@ -29,6 +30,7 @@ PANEL_2 = "#161b27"
 MUTED = "#6b7280"
 TEXT = "#e5e7eb"
 USER = "#94a3b8"
+AMBER = "#fbbf24"
 
 TYPE_COLORS = {
     "claude-code": "#e07a5f",
@@ -48,6 +50,7 @@ STATE_LABEL = {
     "hearing": "HEARING YOU",
     "thinking": "THINKING",
     "speaking": "SPEAKING",
+    "approval": "NEEDS YOUR OK",
     "muted": "MUTED",
     "offline": "OFFLINE",
 }
@@ -145,7 +148,7 @@ class Visualizer(Widget):
         s = self.state
         if s in ("idle", "offline", "muted"):
             return 0.05 + 0.05 * (0.5 + 0.5 * math.sin(t * 1.3 + x * 0.25)) * env
-        if s in ("listening", "hearing"):
+        if s in ("listening", "hearing", "approval"):
             wobble = 0.5 + 0.5 * math.sin(t * 9 + x * 0.8) * math.sin(t * 4.3 + x * 0.31)
             base = 0.10 + 0.06 * math.sin(t * 2 + x * 0.4)
             return base + self.level * (0.55 + 0.45 * wobble) * env
@@ -371,6 +374,55 @@ class VoiceScreen(ModalScreen[None]):
         self.dismiss(None)
 
 
+class ApprovalScreen(ModalScreen[None]):
+    """'Claude wants to run npm test' with Allow / Always / Deny. Saying yes or no works too."""
+
+    BINDINGS = [
+        Binding("y", "decide('allow')", "Allow"),
+        Binding("a", "decide('always')", "Always this call"),
+        Binding("n", "decide('deny')", "Deny"),
+        Binding("escape", "decide('deny')", "Deny", show=False),
+    ]
+    DEFAULT_CSS = """
+    ApprovalScreen { align: center middle; background: #05070bb0; }
+    #approval-box { width: 76; height: auto; border: heavy #fbbf24; background: #11151f; padding: 1 2; }
+    #approval-detail { margin: 1 0; }
+    #approval-keys { height: 1; margin-top: 1; }
+    """
+
+    def __init__(self, req: dict[str, Any], color: str) -> None:
+        super().__init__()
+        self.req = req
+        self.color = color
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="approval-box"):
+            head = Text()
+            head.append("◉ ", style=f"bold {self.color}")
+            head.append(self.req.get("label") or self.req.get("agent", "agent"), style=f"bold {self.color}")
+            head.append(" wants to\n", style=TEXT)
+            head.append(as_request(str(self.req.get("summary", ""))), style=f"bold {TEXT}")
+            yield Static(head)
+            detail = str(self.req.get("detail") or "")
+            if detail:
+                yield Static(Panel(Text(detail, style="#e2e8f0"), title=Text(self.req.get("tool", ""), style=MUTED),
+                                   title_align="left", border_style="#334155", style="on #0b0e14"),
+                             id="approval-detail")
+            keys = Text()
+            for key, label, col in (("Y", "Allow", "#22c55e"), ("A", "Always this call", AMBER), ("N", "Deny", "#ef4444")):
+                keys.append(f" {key} ", style=f"bold {BG} on {col}")
+                keys.append(f" {label}    ", style=TEXT)
+            yield Static(keys, id="approval-keys")
+            yield Static(Text("…or just say “yes”, “no” or “yes, always”.", style=f"italic {MUTED}"))
+
+    def on_mount(self) -> None:
+        self.query_one("#approval-box").styles.border = ("heavy", AMBER)
+
+    def action_decide(self, decision: str) -> None:
+        self.app.send({"cmd": "approval_decide", "id": self.req.get("id"), "decision": decision})  # type: ignore[attr-defined]
+        self.dismiss(None)
+
+
 # --------------------------------------------------------------------------- app
 class HeyAgentApp(App):
     TITLE = "HeyAgent"
@@ -385,7 +437,8 @@ class HeyAgentApp(App):
     #cards {{ height: 1fr; scrollbar-size-vertical: 1; }}
     #hints {{ height: auto; padding: 0 1; color: {MUTED}; }}
     #main {{ width: 1fr; }}
-    #stage {{ height: 14; border: round #252b3a; background: {PANEL}; padding: 0 1; }}
+    #stage {{ height: 15; border: round #252b3a; background: {PANEL}; padding: 0 1; }}
+    #activity {{ height: 1; content-align: center middle; }}
     #stage-label {{ height: 1; content-align: center middle; }}
     #viz {{ height: 9; }}
     #caption {{ height: 2; content-align: center middle; color: {TEXT}; }}
@@ -423,6 +476,8 @@ class HeyAgentApp(App):
         self.caption = ""
         self.thinking_since: float | None = None
         self.hearing = False
+        self.activity = ""
+        self.approval: ApprovalScreen | None = None
 
     # ------------------------------------------------------------- layout
     def compose(self) -> ComposeResult:
@@ -441,6 +496,7 @@ class HeyAgentApp(App):
                     yield Static(id="stage-label")
                     yield Visualizer(id="viz")
                     yield Static(id="caption")
+                    yield Static(id="activity")
                 yield RichLog(id="log", wrap=True, markup=False, highlight=False)
                 yield Input(placeholder="", id="input")
         yield Static(id="statusbar")
@@ -508,6 +564,7 @@ class HeyAgentApp(App):
                 self._apply_selection()
             if new_state in ("idle", "listening"):
                 self.caption = ""
+                self.activity = ""
             self._render_all()
         elif t == "snapshot":
             self.snapshot = ev
@@ -525,6 +582,27 @@ class HeyAgentApp(App):
             self.caption = ev.get("text", "")
         elif t == "partial" and self.state == "thinking":
             self.caption = (ev.get("text") or "")[-160:]
+        elif t == "activity":
+            self.activity = ev.get("text", "")
+            log = self.query_one("#log", RichLog)
+            line = Text("   › ", style=self._color_of(ev.get("agent")))
+            line.append(self.activity, style=MUTED)
+            log.write(line)
+        elif t == "approval" and not replay:
+            self._show_approval(ev)
+        elif t == "approval_result":
+            if self.approval is not None and self.approval.req.get("id") == ev.get("id"):
+                try:
+                    self.approval.dismiss(None)
+                except Exception:
+                    pass
+                self.approval = None
+            if not replay and not ev.get("auto"):
+                verdict = {"allow": "allowed", "always": "allowed for this call", "deny": "denied",
+                           "timeout": "no answer, skipped"}.get(ev.get("decision"), ev.get("decision"))
+                self._system_line(f"you {verdict}" if ev.get("decision") != "timeout" else verdict,
+                                  color="#22c55e" if ev.get("decision") in ("allow", "always") else "#ef4444",
+                                  icon="✓" if ev.get("decision") in ("allow", "always") else "✕")
         elif t == "user_speaking":
             self.hearing = True
         elif t == "wake":
@@ -581,7 +659,7 @@ class HeyAgentApp(App):
     def _render_dynamic(self) -> None:
         state = self._effective_state()
         focus = self.active or self.selected
-        color = self._color_of(focus)
+        color = AMBER if state == "approval" else self._color_of(focus)
         viz = self.query_one("#viz", Visualizer)
         viz.state = state
         viz.color = color if state not in ("idle", "muted", "offline") else mix("#7c8aa5", color, 0.35)
@@ -601,6 +679,12 @@ class HeyAgentApp(App):
         if state == "thinking" and self.thinking_since:
             label.append(f"  {time.monotonic() - self.thinking_since:4.1f}s", style=MUTED)
         self.query_one("#stage-label", Static).update(label)
+
+        act = Text(justify="center")
+        if self.activity and state in ("thinking", "approval", "speaking"):
+            act.append("› ", style=f"bold {color}")
+            act.append(self.activity, style=MUTED)
+        self.query_one("#activity", Static).update(act)
 
         cap = self.caption
         if len(cap) > 180:
@@ -668,6 +752,16 @@ class HeyAgentApp(App):
     def _system_line(self, message: str, color: str = MUTED, icon: str = "·") -> None:
         log = self.query_one("#log", RichLog)
         log.write(Rule(Text(f" {icon} {message} ", style=color), style="#1f2533", characters="─"))
+
+    def _show_approval(self, ev: dict[str, Any]) -> None:
+        if self.approval is not None:
+            try:
+                self.approval.dismiss(None)
+            except Exception:
+                pass
+        self.approval = ApprovalScreen(ev, self._color_of(ev.get("agent")))
+        self.push_screen(self.approval)
+        self.bell()
 
     # ------------------------------------------------------------- selection
     def _apply_selection(self) -> None:
