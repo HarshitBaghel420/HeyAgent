@@ -1,13 +1,15 @@
 # HeyAgent
 
-**A voice-first "Jarvis" for your terminal.** Say **"Hey Claude"**, **"Hey Codex"** or **"Hey Gemini"** and have a real back-and-forth spoken conversation with your coding agents. HeyAgent hears you, sends your words to the agent's own CLI session, and speaks the reply back in a natural voice. It runs quietly in the background and has an interactive terminal UI.
+**A voice-first "Jarvis" for your terminal.** Say **"Hey Claude"**, **"Hey Codex"**, **"Hey Gemini"**, **"Hey OpenCode"** or **"Hey Cline"** and have a real back-and-forth spoken conversation with your coding agents. HeyAgent hears you, sends your words to the agent's own CLI session, and speaks the reply back in a natural voice. It runs quietly in the background and has an interactive terminal UI.
+
+![HeyAgent TUI](docs/tui-speaking.png)
 
 ```
  you  ──"Hey Claude, why is the build failing?"──▶  wake word ─▶ speech-to-text ─▶ claude -p --resume <session>
  you  ◀──"One test fails on Windows paths. Want me to fix it?"── natural voice ◀── streamed reply
 ```
 
-- **Works with the agents you already pay for.** Claude Code, Codex CLI and Gemini CLI run on your existing subscription or login. HeyAgent adds no AI bill of its own.
+- **Works with the agents you already pay for.** Claude Code, Codex CLI, Gemini CLI, OpenCode and Cline run on your existing subscription or login. HeyAgent adds no AI bill of its own.
 - **Free and private by default.** Wake word, speech recognition and voices all run on your machine.
 - **Natural voices, not robotic ones.** Uses [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), an open model whose voices sound close to commercial ones, with a different voice per agent.
 - **Synced sessions.** Each agent keeps one persistent session. Talk to Claude by voice, then run `claude --resume <id>` and continue the same conversation by typing (and the other way round).
@@ -17,7 +19,7 @@
 
 ## Quick start (Windows, macOS, Linux)
 
-You need Python 3.10+ and at least one agent CLI installed and logged in (`claude`, `codex` or `gemini`).
+You need Python 3.10+ and at least one agent CLI installed and logged in (`claude`, `codex`, `gemini`, `opencode` or `cline`).
 
 ```powershell
 pip install "heyagent[local] @ git+https://github.com/itsHarshDabas/HeyAgent"
@@ -53,11 +55,20 @@ The first run downloads the speech models once (Whisper `tiny.en` + `base.en`, a
 | `heyagent devices` | List microphones and speakers |
 | `heyagent doctor` | Check everything is installed |
 
+### The TUI
+
+A live voice visualizer shows what HeyAgent is doing (sleeping, listening, hearing you, thinking, speaking) in the color of the agent you're talking to, with captions of what's being said. Each agent has its own card with its wake phrase, voice, session and a pulsing LIVE badge while you're on a call with it. The conversation shows as chat bubbles.
+
+| Thinking | Voice picker |
+|---|---|
+| ![thinking](docs/tui-thinking.png) | ![voices](docs/tui-voices.png) |
+
 ### TUI keys
 
 | Key | Action |
 |---|---|
 | `Ctrl+T` | Talk to the selected agent without saying the wake word |
+| `Ctrl+↑` / `Ctrl+↓` | Switch the selected agent (or click a card) |
 | `Esc` | Interrupt the voice |
 | `Ctrl+E` | End the call |
 | `Ctrl+O` | Pick a voice for the selected agent (Enter previews, S saves) |
@@ -77,6 +88,8 @@ HeyAgent defaults to **Kokoro** (82M parameters, Apache 2.0). It runs about 4x f
 | Claude | `af_heart` | American woman, warm (Kokoro's best voice) |
 | Codex | `am_michael` | American man, friendly |
 | Gemini | `bf_emma` | British woman, polished |
+| OpenCode | `am_fenrir` | American man, deep |
+| Cline | `af_bella` | American woman, bright |
 
 Other favourites: `af_bella`, `af_nicole`, `am_fenrir`, `am_puck`, `bf_isabella`, `bm_george` (very Jarvis), `bm_fable`, `bm_lewis`. Run `heyagent voices` for the list. Change a voice in the TUI with `Ctrl+O`, or in the config:
 
@@ -160,11 +173,21 @@ workdir = "C:/Users/you/code/my-project"
 [agents.gemini]
 type = "gemini"
 enabled = false   # hide an agent you don't use
+
+[agents.opencode]
+type = "opencode"
+wake_words = ["open code", "opencode"]
+model = "anthropic/claude-sonnet-5-5"   # optional, any OpenCode model id
+extra_args = ["--auto"]                 # optional, auto-approve permissions
+
+[agents.cline]
+type = "cline"
+wake_words = ["cline", "klein", "kline"]
 ```
 
 ### Adding more agents
 
-Any number of agents can be configured, each with its own wake words, folder and voice. Types: `claude-code`, `codex`, `gemini`, and `anthropic` (Claude through the API directly, pay per use, `pip install "heyagent[anthropic]"`, defaults to `claude-opus-5-5`):
+Any number of agents can be configured, each with its own wake words, folder and voice. Types: `claude-code`, `codex`, `gemini`, `opencode`, `cline`, and `anthropic` (Claude through the API directly, pay per use, `pip install "heyagent[anthropic]"`, defaults to `claude-opus-5-5`):
 
 ```toml
 [agents.jarvis]
@@ -176,7 +199,9 @@ voice = "bm_george"
 
 ### Permissions
 
-Agents run headless, so they can't stop to ask you to approve a tool. By default Claude Code, Codex and Gemini only do what their own settings already allow (reading, mostly). To let an agent edit files or run commands by voice, pass its usual flags in `extra_args`, for example `["--permission-mode", "acceptEdits"]` for Claude Code, `["--full-auto"]` for Codex or `["--approval-mode", "auto_edit"]` for Gemini. Only do this in folders you're happy for it to change.
+Agents run headless, so they can't stop to ask you to approve a tool. By default Claude Code, Codex and Gemini only do what their own settings already allow (reading, mostly). To let an agent edit files or run commands by voice, pass its usual flags in `extra_args`, for example `["--permission-mode", "acceptEdits"]` for Claude Code, `["--full-auto"]` for Codex or `["--approval-mode", "auto_edit"]` for Gemini, or `["--auto"]` for OpenCode. Only do this in folders you're happy for it to change.
+
+**Heads up about Cline:** when it runs headless, Cline auto-approves everything ("yolo" mode) by default. Point its `workdir` at a project you trust, or add `extra_args = ["--auto-approve", "false"]`.
 
 ### Always-on wake word models (optional)
 
@@ -203,7 +228,7 @@ HeyAgent then starts silently at login. Open the TUI any time with `heyagent`.
 ```
 src/heyagent/
   engine.py          the voice loop: idle -> listening -> thinking -> speaking, barge-in
-  agents/            one adapter per agent CLI (stream JSON in, session ids persisted)
+  agents/            one adapter per agent CLI: claude-code, codex, gemini, opencode, cline, anthropic
   speech/vad.py      the low-power loudness gate and turn detection
   speech/wake.py     "hey <agent>" matching (whisper) and openWakeWord
   speech/stt.py      faster-whisper (local) / OpenAI (cloud)

@@ -68,7 +68,7 @@ def test_missing_cli_is_reported(tmp_path):
 
 def test_registry_builds_defaults():
     agents = build_agents(DEFAULTS, SessionStore())
-    assert set(agents) == {"claude", "codex", "gemini"}
+    assert set(agents) == {"claude", "codex", "gemini", "opencode", "cline"}
 
 
 def test_unknown_type_raises():
@@ -105,3 +105,26 @@ def test_cli_error_result_raises(tmp_path):
         assert "Not logged in" in str(e)
     else:
         raise AssertionError("expected AgentError")
+
+
+def test_opencode_session_and_stream(fake_cli, tmp_path):
+    from heyagent.agents.opencode import OpenCodeAgent
+
+    a, store = _agent(OpenCodeAgent, "opencode", fake_cli, tmp_path)
+    chunks = []
+    reply = a.ask("fix the bug", on_chunk=chunks.append)
+    assert len(chunks) == 2 and "".join(chunks) == reply
+    assert "fix the bug" in reply
+    assert store.get("opencode") == "sess-123"
+    assert a.build_args("ses_1") == ["run", "--format", "json", "--session", "ses_1"]
+
+
+def test_cline_session_from_history(fake_cli, tmp_path):
+    from heyagent.agents.cline import ClineAgent
+
+    a, store = _agent(ClineAgent, "cline", fake_cli, tmp_path)
+    reply = a.ask("add a test")
+    assert "add a test" in reply
+    assert store.get("cline") == "cline-task-42"
+    assert a.build_args("cline-task-42")[-2:] == ["--id", "cline-task-42"]
+    assert "add more" in a.ask("add more")

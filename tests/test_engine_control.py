@@ -37,7 +37,7 @@ def make_engine(monkeypatch, tmp_path, fake_cli):
     cfg = config.load(tmp_path / "none.toml")
     cfg["general"]["chimes"] = False
     cfg["general"]["thinking_filler_after"] = 0
-    for kind in ("claude", "codex", "gemini"):
+    for kind in ("claude", "codex", "gemini", "opencode", "cline"):
         cfg["agents"][kind]["command"] = fake_cli(kind)
         cfg["agents"][kind]["workdir"] = str(tmp_path)
     fake = FakeTTS()
@@ -66,7 +66,7 @@ def test_text_turn_through_control_server(monkeypatch, tmp_path, fake_cli):
     t.start()
     client = ControlClient()
     assert client.hello["type"] == "hello"
-    assert {a["name"] for a in client.hello["agents"]} == {"claude", "codex", "gemini"}
+    assert {a["name"] for a in client.hello["agents"]} == {"claude", "codex", "gemini", "opencode", "cline"}
 
     client.send({"cmd": "text", "agent": "codex", "text": "check the build"})
     assert wait_for(lambda: any(e.get("role") == "agent" for e in bus.history))

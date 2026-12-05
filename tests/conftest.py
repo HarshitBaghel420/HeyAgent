@@ -16,6 +16,9 @@ def isolated_home(tmp_path, monkeypatch):
 FAKE_CLI = r'''#!{python}
 import json, sys
 args = sys.argv[1:]
+if args[:1] == ["history"]:
+    print(json.dumps([{{"id": "cline-task-42", "task": "x"}}]))
+    sys.exit(0)
 prompt = sys.stdin.read()
 kind = "{kind}"
 resumed = None
@@ -41,6 +44,19 @@ elif kind == "gemini":
     print(json.dumps({{"type": "message", "role": "assistant", "content": reply[:half], "delta": True}}))
     print(json.dumps({{"type": "message", "role": "assistant", "content": reply[half:], "delta": True}}))
     print(json.dumps({{"type": "result", "status": "success"}}))
+elif kind == "opencode":
+    print(json.dumps({{"type": "step_start", "timestamp": 1, "sessionID": sid}}))
+    print(json.dumps({{"type": "text", "timestamp": 2, "sessionID": sid, "part": {{"type": "text", "text": reply[:10]}}}}))
+    print(json.dumps({{"type": "text", "timestamp": 3, "sessionID": sid, "part": {{"type": "text", "text": reply[10:]}}}}))
+elif kind == "cline":
+    if "--id" in args:
+        sid = args[args.index("--id") + 1]
+    else:
+        sid = None
+    print(json.dumps({{"type": "agent_event", "ts": "t", "event": {{"type": "done", "reason": "completed", "text": reply}}}}))
+    print(json.dumps({{"type": "run_result", "ts": "t", "finishReason": "completed", "text": reply}}))
+    if args and args[0] == "history":
+        pass
 sys.stderr.write("ARGS=" + json.dumps(args) + "\n")
 '''
 

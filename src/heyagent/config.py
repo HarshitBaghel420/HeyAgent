@@ -109,6 +109,26 @@ DEFAULTS: dict[str, Any] = {
             "extra_args": [],
             "timeout": 600,
         },
+        "opencode": {
+            "type": "opencode",
+            "label": "OpenCode",
+            "voice": "am_fenrir",
+            "wake_words": ["open code", "opencode", "open coat"],
+            "command": "opencode",
+            "workdir": "~",
+            "extra_args": [],
+            "timeout": 600,
+        },
+        "cline": {
+            "type": "cline",
+            "label": "Cline",
+            "voice": "af_bella",
+            "wake_words": ["cline", "klein", "kline", "clyne"],
+            "command": "cline",
+            "workdir": "~",
+            "extra_args": [],
+            "timeout": 600,
+        },
     },
 }
 
@@ -183,6 +203,22 @@ voice = "bf_emma"
 type = "gemini"
 wake_words = ["gemini", "jiminy"]
 workdir = "~"
+
+[agents.opencode]
+voice = "am_fenrir"
+type = "opencode"
+wake_words = ["open code", "opencode"]
+workdir = "~"
+# model = "anthropic/claude-sonnet-5-5"
+# extra_args = ["--auto"]   # auto-approve permissions
+
+[agents.cline]
+voice = "af_bella"
+type = "cline"
+wake_words = ["cline", "klein", "kline"]
+workdir = "~"
+# Note: Cline runs in auto-approve ("yolo") mode by default when headless.
+# extra_args = ["--auto-approve", "false"]
 
 # Optional: talk to Claude through the API instead of a CLI (pay per use, needs ANTHROPIC_API_KEY)
 # [agents.jarvis]

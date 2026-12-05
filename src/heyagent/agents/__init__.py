@@ -7,14 +7,18 @@ from typing import Any
 from heyagent.agents.anthropic_api import AnthropicAgent
 from heyagent.agents.base import Agent, AgentError, CliAgent
 from heyagent.agents.claude_code import ClaudeCodeAgent
+from heyagent.agents.cline import ClineAgent
 from heyagent.agents.codex import CodexAgent
 from heyagent.agents.gemini import GeminiAgent
+from heyagent.agents.opencode import OpenCodeAgent
 from heyagent.sessions import SessionStore
 
 AGENT_TYPES: dict[str, type[Agent]] = {
     "claude-code": ClaudeCodeAgent,
     "codex": CodexAgent,
     "gemini": GeminiAgent,
+    "opencode": OpenCodeAgent,
+    "cline": ClineAgent,
     "anthropic": AnthropicAgent,
 }
 
