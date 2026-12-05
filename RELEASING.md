@@ -6,7 +6,7 @@ Names: `hey-agent` on PyPI and npm. The command stays `heyagent` (`hey-agent` wo
 
 **PyPI (trusted publishing, no token):**
 1. Sign in at https://pypi.org, open https://pypi.org/manage/account/publishing/ and add a *pending publisher*:
-   PyPI project name `hey-agent`, owner `itsHarshDabas`, repository `heyagent`, workflow `publish.yml`, environment `pypi`.
+   PyPI project name `hey-agent`, owner `itsHarshDabas`, repository `HeyAgent`, workflow `publish.yml`, environment `pypi`.
 2. In GitHub: Settings → Environments → New environment → `pypi`.
 
 **npm (token as a repo secret):**
