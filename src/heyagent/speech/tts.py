@@ -102,7 +102,7 @@ class KokoroTTS(TTS):
             try:
                 from kokoro_onnx import Kokoro
             except ImportError as e:
-                raise RuntimeError("Kokoro is not installed: pip install 'heyagent[local]'") from e
+                raise RuntimeError("Kokoro is not installed: pip install 'hey-agent[local]'") from e
             model, voices = self.ensure_files()
             self._kokoro = Kokoro(str(model), str(voices))
         return self._kokoro
@@ -183,7 +183,7 @@ class OpenAITTS(TTS):
         try:
             from openai import OpenAI
         except ImportError as e:
-            raise RuntimeError("pip install 'heyagent[openai]' and set OPENAI_API_KEY") from e
+            raise RuntimeError("pip install 'hey-agent[openai]' and set OPENAI_API_KEY") from e
         self.client = OpenAI()
         self.model = model
         self.default_voice = voice
@@ -203,7 +203,7 @@ class ElevenLabsTTS(TTS):
         try:
             from elevenlabs.client import ElevenLabs
         except ImportError as e:
-            raise RuntimeError("pip install 'heyagent[elevenlabs]' and set ELEVENLABS_API_KEY") from e
+            raise RuntimeError("pip install 'hey-agent[elevenlabs]' and set ELEVENLABS_API_KEY") from e
         self.client = ElevenLabs()
         self.default_voice = voice_id
         self.model = model
@@ -244,8 +244,8 @@ def build_tts(cfg: dict[str, Any], log=print) -> TTS:
             import kokoro_onnx  # noqa: F401
         except ImportError:
             if t.get("backend") != "auto":
-                raise RuntimeError("Kokoro is not installed: pip install 'heyagent[local]'")
-            log("Kokoro not installed; falling back to the system voice. pip install 'heyagent[local]' for natural voices.")
+                raise RuntimeError("Kokoro is not installed: pip install 'hey-agent[local]'")
+            log("Kokoro not installed; falling back to the system voice. pip install 'hey-agent[local]' for natural voices.")
             return SystemTTS(t.get("system_rate", 185), t.get("system_voice", ""))
         return KokoroTTS(t.get("voice", "af_heart"), float(t.get("speed", 1.0)),
                          t.get("kokoro_model", "full"), t.get("kokoro_dir", ""), log)

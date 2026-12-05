@@ -40,7 +40,7 @@ class FasterWhisperSTT(STT):
             try:
                 from faster_whisper import WhisperModel
             except ImportError as e:
-                raise RuntimeError("faster-whisper is not installed: pip install 'heyagent[local]'") from e
+                raise RuntimeError("faster-whisper is not installed: pip install 'hey-agent[local]'") from e
             self._model = WhisperModel(self.model_name, device=self.device, compute_type=self.compute_type)
         return self._model
 
@@ -76,7 +76,7 @@ class OpenAISTT(STT):
         try:
             from openai import OpenAI
         except ImportError as e:
-            raise RuntimeError("pip install 'heyagent[openai]' and set OPENAI_API_KEY") from e
+            raise RuntimeError("pip install 'hey-agent[openai]' and set OPENAI_API_KEY") from e
         self.client = OpenAI()
         self.model = model
         self.language = language

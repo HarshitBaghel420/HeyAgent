@@ -44,7 +44,7 @@ class AnthropicAgent(Agent):
         try:
             import anthropic  # noqa: F401
         except ImportError:
-            return False, "pip install 'heyagent[anthropic]'"
+            return False, "pip install 'hey-agent[anthropic]'"
         if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
             return True, "no ANTHROPIC_API_KEY set (an `ant auth login` profile also works)"
         return True, "ok"
@@ -53,7 +53,7 @@ class AnthropicAgent(Agent):
         try:
             import anthropic
         except ImportError as e:
-            raise AgentError("Install the API extra: pip install 'heyagent[anthropic]'") from e
+            raise AgentError("Install the API extra: pip install 'hey-agent[anthropic]'") from e
         if self._client is None:
             self._client = anthropic.Anthropic()
         messages = self._load()

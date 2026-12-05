@@ -2,7 +2,7 @@
 
 **A voice-first "Jarvis" for your terminal.** Say **"Hey Claude"**, **"Hey Codex"**, **"Hey Gemini"**, **"Hey OpenCode"** or **"Hey Cline"** and have a real back-and-forth spoken conversation with your coding agents. HeyAgent hears you, sends your words to the agent's own CLI session, and speaks the reply back in a natural voice. It runs quietly in the background and has an interactive terminal UI.
 
-![HeyAgent TUI](docs/tui-speaking.png)
+![HeyAgent TUI](https://raw.githubusercontent.com/itsHarshDabas/heyagent/main/docs/tui-speaking.png)
 
 ```
  you  ──"Hey Claude, why is the build failing?"──▶  wake word ─▶ speech-to-text ─▶ claude -p --resume <session>
@@ -22,11 +22,13 @@
 You need Python 3.10+ and at least one agent CLI installed and logged in (`claude`, `codex`, `gemini`, `opencode` or `cline`).
 
 ```powershell
-pip install "heyagent[local] @ git+https://github.com/itsHarshDabas/HeyAgent"
+pip install "hey-agent[local]"
 heyagent init      # writes a starter config you can tweak
 heyagent doctor    # checks your mic, speakers, speech models and agent CLIs
 heyagent           # starts HeyAgent in the background and opens the TUI
 ```
+
+The package is `hey-agent` on PyPI; the command is `heyagent` (or `hey-agent`). Before the first PyPI release, install from GitHub instead: `pip install "hey-agent[local] @ git+https://github.com/itsHarshDabas/heyagent"`.
 
 Then just say **"Hey Claude, what's in this folder?"**
 
@@ -62,11 +64,11 @@ A live voice visualizer shows what HeyAgent is doing (sleeping, listening, heari
 
 | Thinking | Voice picker |
 |---|---|
-| ![thinking](docs/tui-thinking.png) | ![voices](docs/tui-voices.png) |
+| ![thinking](https://raw.githubusercontent.com/itsHarshDabas/heyagent/main/docs/tui-thinking.png) | ![voices](https://raw.githubusercontent.com/itsHarshDabas/heyagent/main/docs/tui-voices.png) |
 
 | Live tool activity | Voice approval |
 |---|---|
-| ![activity](docs/tui-activity.png) | ![approval](docs/tui-approval.png) |
+| ![activity](https://raw.githubusercontent.com/itsHarshDabas/heyagent/main/docs/tui-activity.png) | ![approval](https://raw.githubusercontent.com/itsHarshDabas/heyagent/main/docs/tui-approval.png) |
 
 ### TUI keys
 
@@ -122,10 +124,10 @@ HeyAgent has two jobs besides the agent itself: turning your voice into text (**
 
 ```toml
 [stt]
-backend = "openai"          # needs OPENAI_API_KEY; pip install "heyagent[openai]"
+backend = "openai"          # needs OPENAI_API_KEY; pip install "hey-agent[openai]"
 
 [tts]
-backend = "elevenlabs"      # needs ELEVENLABS_API_KEY; pip install "heyagent[elevenlabs]"
+backend = "elevenlabs"      # needs ELEVENLABS_API_KEY; pip install "hey-agent[elevenlabs]"
 elevenlabs_voice_id = "..."
 ```
 
@@ -192,7 +194,7 @@ wake_words = ["cline", "klein", "kline"]
 
 ### Adding more agents
 
-Any number of agents can be configured, each with its own wake words, folder and voice. Types: `claude-code`, `codex`, `gemini`, `opencode`, `cline`, and `anthropic` (Claude through the API directly, pay per use, `pip install "heyagent[anthropic]"`, defaults to `claude-opus-5-5`):
+Any number of agents can be configured, each with its own wake words, folder and voice. Types: `claude-code`, `codex`, `gemini`, `opencode`, `cline`, and `anthropic` (Claude through the API directly, pay per use, `pip install "hey-agent[anthropic]"`, defaults to `claude-opus-5-5`):
 
 ```toml
 [agents.jarvis]
