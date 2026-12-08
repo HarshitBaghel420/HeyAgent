@@ -1,5 +1,5 @@
 {
-  "name": "hey-agent",
+  "name": "@itsharshdabas/hey-agent",
   "version": "0.1.0",
   "description": "Talk to Claude Code, Codex, Gemini, OpenCode and Cline by voice. Say \"Hey Claude\". This npm package is a launcher for the Python tool (pip install hey-agent).",
   "bin": {

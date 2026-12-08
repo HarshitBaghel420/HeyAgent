@@ -28,7 +28,7 @@ heyagent doctor    # checks your mic, speakers, speech models and agent CLIs
 heyagent           # starts HeyAgent in the background and opens the TUI
 ```
 
-The package is `hey-agent` on PyPI; the command is `heyagent` (or `hey-agent`). Before the first PyPI release, install from GitHub instead: `pip install "hey-agent[local] @ git+https://github.com/itsHarshDabas/heyagent"`.
+The package is `hey-agent` on PyPI; the command is `heyagent` (or `hey-agent`). There is also an npm launcher, `npx @itsharshdabas/hey-agent`, which runs the installed tool or tells you how to install it. Before the first PyPI release, install from GitHub instead: `pip install "hey-agent[local] @ git+https://github.com/itsHarshDabas/heyagent"`.
 
 Then just say **"Hey Claude, what's in this folder?"**
 

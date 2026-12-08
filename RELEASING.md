@@ -1,6 +1,6 @@
 # Releasing
 
-Names: `hey-agent` on PyPI and npm. The command stays `heyagent` (`hey-agent` works too).
+Names: `hey-agent` on PyPI, `@itsharshdabas/hey-agent` on npm (npm refused plain `hey-agent` as too close to the unrelated `heyagent`). The command stays `heyagent` (`hey-agent` works too).
 
 ## One-time setup
 
@@ -11,7 +11,7 @@ Names: `hey-agent` on PyPI and npm. The command stays `heyagent` (`hey-agent` wo
 
 **npm (token as a repo secret):**
 1. Sign in at https://www.npmjs.com, then Access Tokens → Generate New Token → Granular, with read and write on packages.
-   (The package doesn't exist yet, so allow "all packages" for the first publish, then narrow it to `hey-agent`.)
+   (The package doesn't exist yet, so allow "all packages" for the first publish, then narrow it to `@itsharshdabas/hey-agent`.)
 2. In GitHub: Settings → Secrets and variables → Actions → New repository secret `NPM_TOKEN`.
 
 ## Each release
