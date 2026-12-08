@@ -45,6 +45,8 @@ def describe_tool(name: str, inp: dict[str, Any] | None) -> str:
         return f"Starting a helper: {_short(inp.get('description'), 40)}" if inp.get("description") else "Starting a helper agent"
     if n in ("todowrite", "todo", "update_plan"):
         return "Updating the plan"
+    if n == "github_issues":
+        return "Checking GitHub for new issues"
     if n.startswith("mcp__"):
         parts = name.split("__")
         return f"Using {parts[1]}: {parts[-1]}" if len(parts) >= 3 else f"Using {name}"

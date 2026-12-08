@@ -7,7 +7,14 @@ import os
 from typing import Any
 
 from heyagent import paths
+from heyagent import tools as tool_registry
+from heyagent.agents.activity import describe_tool
 from heyagent.agents.base import Agent, AgentError, ChunkCallback
+
+
+def _is_tool_result(message: dict[str, Any]) -> bool:
+    content = message.get("content")
+    return isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
 
 
 class AnthropicAgent(Agent):
@@ -18,6 +25,9 @@ class AnthropicAgent(Agent):
         self.model = cfg.get("model", "claude-opus-5-5")
         self.effort = cfg.get("effort", "low")  # low effort keeps voice replies snappy
         self.max_history = int(cfg.get("max_history_messages", 40))
+        # Read-only tools the model may call, e.g. ["github_issues"]. [] turns tools off.
+        self.tools = cfg.get("tools", tool_registry.DEFAULT_TOOLS)
+        self.max_tool_rounds = int(cfg.get("max_tool_rounds", 4))
         self._client = None
         self._stream = None
 
@@ -57,25 +67,50 @@ class AnthropicAgent(Agent):
         if self._client is None:
             self._client = anthropic.Anthropic()
         messages = self._load()
-        # Keep history starting on a user turn.
-        while messages and messages[0].get("role") != "user":
+        # Keep history starting on a plain user turn (not an orphaned tool result).
+        while messages and (messages[0].get("role") != "user" or _is_tool_result(messages[0])):
             messages.pop(0)
         messages.append({"role": "user", "content": text})
+        tools = tool_registry.definitions(self.tools)
         parts: list[str] = []
+        final = None
         try:
-            with self._client.messages.stream(
-                model=self.model,
-                max_tokens=2048,
-                system=self.prompt,
-                messages=messages,
-                output_config={"effort": self.effort},
-            ) as stream:
-                self._stream = stream
-                for delta in stream.text_stream:
-                    parts.append(delta)
-                    if on_chunk:
-                        on_chunk(delta)
-                final = stream.get_final_message()
+            for _round in range(self.max_tool_rounds + 1):
+                kwargs: dict[str, Any] = {}
+                if tools:
+                    kwargs["tools"] = tools
+                    if _round == self.max_tool_rounds:
+                        kwargs["tool_choice"] = {"type": "none"}  # out of rounds: answer now
+                with self._client.messages.stream(
+                    model=self.model,
+                    max_tokens=2048,
+                    system=self.prompt,
+                    messages=messages,
+                    output_config={"effort": self.effort},
+                    **kwargs,
+                ) as stream:
+                    self._stream = stream
+                    for delta in stream.text_stream:
+                        parts.append(delta)
+                        if on_chunk:
+                            on_chunk(delta)
+                    final = stream.get_final_message()
+                if final.stop_reason != "tool_use":
+                    break
+                messages.append({"role": "assistant", "content": [b.model_dump() for b in final.content]})
+                results = []
+                for block in final.content:
+                    if getattr(block, "type", None) != "tool_use":
+                        continue
+                    if on_activity:
+                        on_activity(describe_tool(block.name, block.input))
+                    results.append(
+                        {"type": "tool_result", "tool_use_id": block.id, "content": tool_registry.call(block.name, block.input)}
+                    )
+                messages.append({"role": "user", "content": results})
+                if parts and on_chunk:
+                    on_chunk(" ")
+                    parts.append(" ")
         except anthropic.APIError as e:
             raise AgentError(f"Claude API error: {e}") from e
         finally:
