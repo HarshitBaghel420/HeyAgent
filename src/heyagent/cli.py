@@ -222,6 +222,12 @@ def cmd_doctor(args) -> int:
     return 0
 
 
+def cmd_issues(args) -> int:
+    from heyagent.issues.cli import main as issues_main
+
+    return issues_main(args.issue_args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="heyagent", description="Talk to your AI agents. Say 'Hey Claude'.")
     p.add_argument("--version", action="version", version=f"heyagent {__version__}")
@@ -259,17 +265,24 @@ def build_parser() -> argparse.ArgumentParser:
     se.add_argument("session_id", nargs="?")
 
     sub.add_parser("doctor", help="check your setup")
+    i = sub.add_parser("issues", help="find fresh, unclaimed GitHub issues (same as the `issues` command)", add_help=False)
+    i.add_argument("issue_args", nargs=argparse.REMAINDER)
     return p
 
 
 COMMANDS = {
     "init": cmd_init, "run": cmd_run, "start": cmd_start, "stop": cmd_stop, "status": cmd_status,
     "tui": cmd_tui, "ask": cmd_ask, "say": cmd_say, "voices": cmd_voices, "devices": cmd_devices,
-    "sessions": cmd_sessions, "doctor": cmd_doctor,
+    "sessions": cmd_sessions, "doctor": cmd_doctor, "issues": cmd_issues,
 }
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["issues"]:  # hand everything after `issues` to its own parser
+        from heyagent.issues.cli import main as issues_main
+
+        return issues_main(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:

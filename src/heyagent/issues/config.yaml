@@ -1,0 +1,22 @@
+# Default settings for `issues` and the github_issues agent tool.
+# Copy this file with `issues --init-config`, then edit your copy.
+# Add an org or repo with one line. The orgs below are just an example.
+
+orgs:
+  - openvinotoolkit
+  - mesa
+  - 52North
+  - intelowlproject
+  - OWASP
+
+repos: []
+  # - owner/name
+
+# An issue matches if it has ANY of these labels.
+labels:
+  - good first issue
+
+unassigned: true          # skip issues someone is already assigned to
+exclude_linked_pr: true   # skip issues that already have a linked pull request
+since_days: 7             # only issues created in the last N days
+limit: 5                  # how many issues to return

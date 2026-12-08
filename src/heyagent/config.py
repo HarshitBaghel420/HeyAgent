@@ -231,6 +231,7 @@ workdir = "~"
 # label = "Claude (API)"
 # wake_words = ["jarvis"]
 # model = "claude-opus-5-5"
+# tools = ["github_issues"]   # read-only tools it may call; [] turns them off
 '''
 
 
