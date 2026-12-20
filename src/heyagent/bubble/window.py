@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import signal
 import sys
 import threading
 import time
@@ -21,7 +22,8 @@ from heyagent.bubble.icons import svg
 from heyagent.bubble.model import STATE_LABEL, BubbleModel
 from heyagent.control import ControlClient
 
-FPS = 60
+FPS = 60  # while something moves quickly
+IDLE_FPS = 20  # sleeping / muted / offline: only a slow breath, so spare the CPU for speech
 GLOW = 34  # transparent margin around the cloud, for its glow and rings
 PILL_MAX = 460
 STRIP_H = 34
@@ -48,10 +50,26 @@ _CLOUD_CENTER = (32.5, 25.0)
 _CLOUD_W = 56.0
 
 
+_PATHS: dict[float, QPainterPath] = {}
+
+
 def cloud_path(center: QPointF, r: float) -> QPainterPath:
-    """A cloud about 2.6 r wide and 1.6 r tall, centered on `center`."""
+    """A cloud about 2.6 r wide and 1.6 r tall, centered on `center`.
+
+    Uniting the puffs is the slow part of a frame, so each size is built once and moved into place.
+    """
+    key = round(r * 4) / 4
+    path = _PATHS.get(key)
+    if path is None:
+        if len(_PATHS) > 600:
+            _PATHS.clear()
+        path = _PATHS[key] = _build_cloud(key)
+    return path.translated(center.x(), center.y())
+
+
+def _build_cloud(r: float) -> QPainterPath:
     k = (2.6 * r) / _CLOUD_W
-    ox, oy = center.x() - _CLOUD_CENTER[0] * k, center.y() - _CLOUD_CENTER[1] * k
+    ox, oy = -_CLOUD_CENTER[0] * k, -_CLOUD_CENTER[1] * k
     bx, by, bw, bh = _BASE
     path = QPainterPath()
     path.addRoundedRect(QRectF(ox + bx * k, oy + by * k, bw * k, bh * k), 2 * k, 2 * k)
@@ -176,6 +194,7 @@ class Bubble(QWidget):
 
         self._relayout()
         self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self._tick)
         self.timer.start(int(1000 / FPS))
 
@@ -253,6 +272,11 @@ class Bubble(QWidget):
         if not self._dragging:
             self._relayout()
         self.update()
+        calm = (m.effective_state in ("idle", "muted", "offline") and abs(self._expand) < 0.01
+                and self._strip < 0.01)
+        interval = int(1000 / (IDLE_FPS if calm else FPS))
+        if self.timer.interval() != interval:
+            self.timer.setInterval(interval)
 
     # ------------------------------------------------------------------ painting
     def _icon(self, name: str, ink: str) -> QSvgRenderer:
@@ -377,12 +401,13 @@ class Bubble(QWidget):
         if self._strip > 0.01:
             self._draw_strip(p, top + S + 8, self._strip)
 
-        # Offline hint, on hover only, keeps the orb itself quiet
-        if state == "offline" and self.underMouse() and e < 0.1:
-            self.setToolTip(STATE_LABEL["offline"] + ". Start it with `heyagent start`.")
-        elif self.underMouse():
-            self.setToolTip(f"{m.label()} · {STATE_LABEL.get(state, state)}\n"
-                            f"{hk.pretty(self.cfg.get('next_agent_key', 'ctrl+alt+h'))}: next agent")
+        if state == "offline":
+            tip = STATE_LABEL["offline"] + ". Start it with `heyagent start`."
+        else:
+            tip = (f"{m.label()} · {STATE_LABEL.get(state, state)}\n"
+                   f"{hk.pretty(self.cfg.get('next_agent_key', 'ctrl+alt+h'))}: next agent")
+        if tip != self.toolTip():
+            self.setToolTip(tip)
 
     def _draw_bars(self, p: QPainter, at: QPointF, color: QColor, t: float, a: float) -> None:
         heights = [10, 20, 14, 26, 12, 22, 16]
@@ -512,6 +537,9 @@ def run_bubble(cfg: dict[str, Any]) -> int:
     app.setQuitOnLastWindowClosed(True)
     bubble = Bubble(cfg)
     bubble.show()
+    # Ctrl+C in the terminal: quit cleanly. Python's default handler would raise KeyboardInterrupt
+    # inside whatever Qt callback runs next (the animation timer), which printed an error.
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
     code = app.exec()
     bubble.keys.stop()
     bubble.link.close()

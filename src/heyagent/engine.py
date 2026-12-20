@@ -82,6 +82,9 @@ def _echo_of(heard: str, said: str) -> bool:
 
 APPROVAL_HINT = "Yes. No. Yeah, go ahead. Sure, do it. Nope, wait. Yes, always."
 APPROVAL_MIN_SPEECH_MS = 100  # a crisp "yes" is shorter than the normal 250 ms floor
+ECHO_LEARN_FRAMES = 15  # frames of our own voice before trusting the echo estimate (~450 ms, once)
+ECHO_MARGIN = 2.0  # talking over the agent must be this many times louder than its echo
+BARGE_IN_FRAMES = 6  # loud frames in a row (30 ms each) that count as talking over the agent
 ECHO_HOLD_S = 0.6  # after we stop talking, the room (and the output buffer) still carries our voice
 
 
@@ -116,6 +119,12 @@ class Engine:
         self._min_speech_ms = int(cfg["audio"]["min_speech_ms"])
         self._spoke_at = 0.0  # last time our own voice was playing (echo guard)
         self._seg_over_us = False  # the current utterance started while we were (just) talking
+        # Talking over the agent hushes the rest of that reply. Without this the agent kept streaming
+        # new sentences into the speaker after a barge-in, so it "kept talking".
+        self._turn_seq = 0
+        self._hushed_turn = -1
+        self._echo_frames = 0
+        self._echo = 0.0  # how loud our own voice is at the mic (speaker echo), learnt while speaking
         self._approval_said = ""  # what we said while asking, to spot it echoing back
 
         a = cfg["audio"]
@@ -229,7 +238,7 @@ class Engine:
                 self._start_conversation(agent, greet=False, chime_=False)
                 self._submit(text)
         elif c == "stop":
-            self.speaker.stop()
+            self._hush()
             if cmd.get("cancel") and self._turn_agent:
                 self._turn_agent.cancel()
         elif c == "hangup":
@@ -461,20 +470,32 @@ class Engine:
         self._turn_thread = threading.Thread(target=self._run_turn, args=(agent, text), daemon=True, name="agent-turn")
         self._turn_thread.start()
 
+    def _hush(self) -> None:
+        """Stop talking now, and drop the rest of the reply that is still streaming in."""
+        self._hushed_turn = self._turn_seq
+        self.speaker.stop()
+
     def _run_turn(self, agent: Agent, text: str) -> None:
         self._turn_agent = agent
+        self._turn_seq += 1
+        turn = self._turn_seq
+
+        def hushed() -> bool:
+            return self._hushed_turn == turn
         voice = self.voice_for(agent.name)
         got_text = threading.Event()
         filler_after = float(self.cfg["general"].get("thinking_filler_after", 0) or 0)
         if filler_after > 0:
             def filler() -> None:
-                if not got_text.wait(filler_after) and self.state == "thinking" and self.active == agent.name:
+                if (not got_text.wait(filler_after) and self.state == "thinking" and self.active == agent.name
+                        and not hushed()):
                     self.speaker.say(pick(self.cfg["general"].get("thinking_fillers", [])), voice)
             threading.Thread(target=filler, daemon=True).start()
 
         def on_chunk(chunk: str) -> None:
             got_text.set()
-            self.speaker.feed(chunk, voice)
+            if not hushed():
+                self.speaker.feed(chunk, voice)
             self.bus.emit("partial", agent=agent.name, text=chunk)
 
         started = time.monotonic()
@@ -483,14 +504,16 @@ class Engine:
                 self.bus.emit("activity", agent=agent.name, text=desc)
 
             reply = agent.ask(text, on_chunk=on_chunk, on_activity=on_activity)
-            self.speaker.flush(voice)
+            if not hushed():
+                self.speaker.flush(voice)
             self.bus.emit("transcript", role="agent", agent=agent.name, text=reply,
                           seconds=round(time.monotonic() - started, 1), session=agent.session_id)
         except AgentError as e:
             got_text.set()
-            self.speaker.flush(voice)
             self.bus.emit("error", agent=agent.name, message=str(e))
-            self.speaker.say("Sorry, something went wrong on my side. Check the HeyAgent window.", voice)
+            if not hushed():
+                self.speaker.flush(voice)
+                self.speaker.say("Sorry, something went wrong on my side. Check the HeyAgent window.", voice)
         except Exception as e:  # never let one bad turn kill the daemon
             got_text.set()
             self.bus.emit("error", agent=agent.name, message=f"{type(e).__name__}: {e}")
@@ -604,14 +627,23 @@ class Engine:
                     self._tick_state()
                     continue
                 now = time.monotonic()
-                if now - self._level_t > 0.2:
+                if now - self._level_t > 0.1:
                     self._level_t = now
-                    self.bus.emit("level", value=round(rms(frame), 4), noise=round(self.segmenter.noise, 4))
+                    self.bus.emit("level", value=round(float(rms(frame)), 4), noise=round(self.segmenter.noise, 4))
                 if self.muted:
                     continue
                 speaking = self.speaker.busy
+                level = rms(frame)
                 if speaking:
                     self._spoke_at = now
+                    # Learn how loud our own voice comes back through the mic: quick to follow it,
+                    # slow to rise on a jump (that may be the user talking over us).
+                    if self._echo < self.segmenter.noise * 2:
+                        rise = 0.3  # nothing learnt yet: catch up fast
+                    else:
+                        rise = 0.02 if level > self._echo * 2 else 0.1
+                    self._echo += (level - self._echo) * rise
+                    self._echo_frames += 1
                 echo_window = speaking or now - self._spoke_at < ECHO_HOLD_S
                 # A quick "yes" is shorter than a normal request; don't throw it away as a click.
                 self.segmenter.min_speech_ms = APPROVAL_MIN_SPEECH_MS if self._approvals else self._min_speech_ms
@@ -625,15 +657,26 @@ class Engine:
                         self._start_conversation(hit, greet=False)
                         self.segmenter.reset()
                         continue
-                ev = self.segmenter.feed(frame, boost=boost_speaking if speaking else 1.0,
-                                         learn_noise=not echo_window)
+                if speaking:
+                    # Only as strict as the echo needs: with headphones (no echo) a normal voice
+                    # interrupts; with loud speakers the bar rises, up to barge_in_ratio.
+                    floor = max(self.segmenter.threshold, self.segmenter.noise * self.segmenter.ratio)
+                    if self._echo_frames < ECHO_LEARN_FRAMES:
+                        boost = boost_speaking  # echo not known yet: stay strict
+                    else:
+                        boost = max(1.5, self._echo * ECHO_MARGIN / floor)
+                    self.segmenter.start_frames = BARGE_IN_FRAMES  # ~180 ms, so echo peaks don't count
+                else:
+                    boost = 1.0
+                    self.segmenter.start_frames = 3
+                ev = self.segmenter.feed(frame, boost=boost, learn_noise=not echo_window)
                 if ev and ev.kind == "start":
                     self._seg_over_us = echo_window
                     if speaking and self.active is not None:
-                        self.speaker.stop()  # barge-in: the user is talking over us
+                        self._hush()  # barge-in: the user is talking over us
                         self.bus.emit("barge_in", agent=self.active)
-                    if self.active is not None:
-                        self.bus.emit("user_speaking", agent=self.active)
+                    # Also while idle, so the bubble and TUI can show that the mic hears you.
+                    self.bus.emit("user_speaking", agent=self.active)
                 elif ev and ev.kind == "end" and ev.audio is not None:
                     if self.active is not None or self.cfg["wake"]["engine"] == "whisper":
                         try:
