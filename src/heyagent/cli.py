@@ -88,6 +88,32 @@ def cmd_tui(args) -> int:
     return run_tui(args.config, start=not args.no_start)
 
 
+def cmd_bubble(args) -> int:
+    from pathlib import Path
+
+    from heyagent import bubble
+    from heyagent.bubble.hotkey import pretty
+
+    cfg = config_mod.load(Path(args.config) if args.config else None)
+    if not bubble.available():
+        raise RuntimeError(bubble.INSTALL_HINT)
+    if not args.no_start:
+        from heyagent.daemon import ensure_current, running_version
+
+        if running_version() is None:
+            print("Starting HeyAgent in the background...")
+        ensure_current(args.config)
+    keys = cfg.get("bubble", {})
+    hint = (f"{pretty(keys.get('next_agent_key', 'ctrl+alt+h'))} switches agent, "
+            f"{pretty(keys.get('prev_agent_key', 'ctrl+alt+shift+h'))} goes back.")
+    if args.detach:
+        bubble.start_detached(args.config)
+        print(f"Bubble is up. {hint} Right-click it to close.")
+        return 0
+    print(f"Bubble is up. {hint} Right-click it to close, or press Ctrl+C here.")
+    return bubble.run(cfg)
+
+
 def cmd_ask(args) -> int:
     """Text in, text out (and optionally voice out). Handy for testing an agent without a mic."""
     from heyagent.agents import AgentError, build_agents
@@ -245,6 +271,10 @@ def build_parser() -> argparse.ArgumentParser:
     t = sub.add_parser("tui", help="open the interactive TUI (starts the daemon if needed)")
     t.add_argument("--no-start", action="store_true", help="don't start the daemon automatically")
 
+    b = sub.add_parser("bubble", help="show the floating agent bubble (starts the daemon if needed)")
+    b.add_argument("--no-start", action="store_true", help="don't start the daemon automatically")
+    b.add_argument("--detach", action="store_true", help="open it in the background and give the terminal back")
+
     a = sub.add_parser("ask", help="send a text message to an agent (uses the same session)")
     a.add_argument("agent")
     a.add_argument("text", nargs="*")
@@ -274,7 +304,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {
     "init": cmd_init, "run": cmd_run, "start": cmd_start, "stop": cmd_stop, "status": cmd_status,
-    "tui": cmd_tui, "ask": cmd_ask, "say": cmd_say, "voices": cmd_voices, "devices": cmd_devices,
+    "tui": cmd_tui, "bubble": cmd_bubble, "ask": cmd_ask, "say": cmd_say, "voices": cmd_voices, "devices": cmd_devices,
     "sessions": cmd_sessions, "doctor": cmd_doctor, "issues": cmd_issues,
 }
 

@@ -86,6 +86,13 @@ DEFAULTS: dict[str, Any] = {
         "elevenlabs_voice_id": "JBFqnCBsd6RMkjVDRZzb",
         "elevenlabs_model": "eleven_flash_v2_5",
     },
+    "bubble": {
+        # The floating agent bubble (`heyagent bubble`). These keys work from any app.
+        "next_agent_key": "ctrl+alt+h",
+        "prev_agent_key": "ctrl+alt+shift+h",
+        "size": 60,  # orb diameter in pixels
+        "position": "top",  # "top" (center) or "top-right"; dragging it remembers where you left it
+    },
     "agents": {
         "claude": {
             "type": "claude-code",

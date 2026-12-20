@@ -41,7 +41,10 @@ openai = ["openai>=1.40"]
 elevenlabs = ["elevenlabs>=1.0"]
 # Talk to Claude directly through the API (no CLI needed)
 anthropic = ["anthropic>=0.70"]
-all = ["hey-agent[local,openwakeword,piper,openai,elevenlabs,anthropic]"]
+# Floating agent bubble (`heyagent bubble`). pynput gives system-wide keys on macOS / Linux;
+# Windows needs nothing extra for those.
+bubble = ["PySide6-Essentials>=6.5", "pynput>=1.7; sys_platform != 'win32'"]
+all = ["hey-agent[local,openwakeword,piper,openai,elevenlabs,anthropic,bubble]"]
 dev = ["pytest>=8"]
 
 [project.scripts]
