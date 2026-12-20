@@ -56,6 +56,7 @@ The first run downloads the speech models once (Whisper `small.en`, about 250 MB
 | Command | What it does |
 |---|---|
 | `heyagent` or `heyagent tui` | Open the TUI (starts the background daemon if needed) |
+| `heyagent bubble` | Show the floating agent bubble at the top of your screen (`--detach` gives the terminal back) |
 | `heyagent start` / `stop` / `status` | Control the background daemon |
 | `heyagent run` | Run the daemon in this terminal, printing the conversation |
 | `heyagent ask claude "summarize the README" --speak` | Text in, reply out (and spoken). Same session as voice |
@@ -93,6 +94,37 @@ A live voice visualizer shows what HeyAgent is doing (sleeping, listening, heari
 | `Ctrl+Q` | Close the TUI (HeyAgent keeps listening) |
 
 You can also type in the box at the bottom; the reply is still spoken.
+
+## The floating bubble
+
+A small cloud that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk, runs a light around its outline while thinking, and stretches into a pill to show what the agent is saying or to ask for your OK (with Allow / Deny buttons).
+
+![The floating bubble](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/bubble.png)
+
+```
+pip install -U "hey-agent[bubble]"
+heyagent bubble --detach
+```
+
+| Do this | What happens |
+|---|---|
+| `Ctrl+Alt+H` (from any app) | Next agent. In a call, the call moves to that agent |
+| `Ctrl+Alt+Shift+H` | Previous agent |
+| Scroll on the bubble | Switch agent |
+| Click | Talk to the agent (no wake word); while it speaks, interrupt it |
+| Drag | Move it; it remembers where you left it |
+| Right-click | Pick an agent, mute, end the call, close the bubble |
+
+Change the keys in `config.toml`:
+
+```toml
+[bubble]
+next_agent_key = "ctrl+alt+h"
+prev_agent_key = "ctrl+alt+shift+h"
+size = 60
+```
+
+The keys need both Ctrl and Alt, so they don't fire while you type. Windows needs nothing extra for them; on macOS, allow your terminal (or Python) under Privacy & Security > Accessibility the first time. On Linux they need X11; on Wayland, scroll on the bubble instead. To open it at login on Windows, add a second startup shortcut with `pythonw -m heyagent bubble`.
 
 ## Voices
 

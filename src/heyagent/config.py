@@ -86,6 +86,13 @@ DEFAULTS: dict[str, Any] = {
         "elevenlabs_voice_id": "JBFqnCBsd6RMkjVDRZzb",
         "elevenlabs_model": "eleven_flash_v2_5",
     },
+    "bubble": {
+        # The floating agent bubble (`heyagent bubble`). These keys work from any app.
+        "next_agent_key": "ctrl+alt+h",
+        "prev_agent_key": "ctrl+alt+shift+h",
+        "size": 60,  # cloud size in pixels (it is about 1.3x as wide)
+        "position": "top",  # "top" (center) or "top-right"; dragging it remembers where you left it
+    },
     # Let Claude Code read the screen and use your apps with its own cursor, through Cua Driver
     # (free, open source: https://github.com/trycua/cua). Off by default. Needs approvals = "voice":
     # looking is free, every click / keystroke is asked out loud first.
