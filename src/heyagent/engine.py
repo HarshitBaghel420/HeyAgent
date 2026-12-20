@@ -233,6 +233,11 @@ class Engine:
             if cmd.get("cancel") and self._turn_agent:
                 self._turn_agent.cancel()
         elif c == "hangup":
+            turn = self._turn_agent
+            if turn is not None and getattr(turn, "computer_use", False):
+                # Hanging up is the kill switch while an agent is driving your apps.
+                turn.cancel()
+                self._drop_approvals(turn.name)
             self._end_conversation(say_bye=False)
         elif c == "mute":
             self.muted = bool(cmd.get("value", not self.muted))
@@ -310,7 +315,7 @@ class Engine:
     def _approval_request(self, req: dict[str, Any]) -> None:
         agent = req.get("agent") or self.active or self.selected
         req["agent"] = agent
-        if req.get("tool") in self._always.get(agent, set()):
+        if not req.get("once") and req.get("tool") in self._always.get(agent, set()):
             self.bus.emit("approval_result", id=req.get("id"), decision="allow", auto=True)
             self.bus.emit("activity", agent=agent, text=f"{req.get('summary')} (auto-approved)")
             return
@@ -327,7 +332,7 @@ class Engine:
         question = f"{label} wants to {as_request(summary)}. Yes or no?"
         self._approval_said = question
         self.bus.emit("approval", id=req.get("id"), agent=agent, label=label, tool=req.get("tool"),
-                      summary=summary, detail=req.get("detail", ""))
+                      summary=summary, detail=req.get("detail", ""), once=bool(req.get("once")))
         if self.active is None and agent in self.agents:
             self._start_conversation(agent, greet=False)
         self.speaker.say(question, self.voice_for(agent))
@@ -389,7 +394,8 @@ class Engine:
         req = self._approvals[0]
         label = self.agents[req["agent"]].label if req.get("agent") in self.agents else req.get("agent")
         return {"id": req.get("id"), "agent": req.get("agent"), "label": label, "tool": req.get("tool"),
-                "summary": str(req.get("summary") or f"use {req.get('tool')}"), "detail": req.get("detail", "")}
+                "summary": str(req.get("summary") or f"use {req.get('tool')}"), "detail": req.get("detail", ""),
+                "once": bool(req.get("once"))}
 
     def _approval_resolve(self, rid: str | None, decision: str, message: str | None = None) -> None:
         if not self._approvals:
@@ -399,6 +405,8 @@ class Engine:
             return
         req = self._approvals.pop(idx)
         agent = req["agent"]
+        if decision == "always" and req.get("once"):
+            decision = "allow"  # e.g. a computer-use takeover of the real mouse: asked every time
         if decision == "always":
             self._always.setdefault(agent, set()).add(req.get("tool"))
         if decision == "deny" and not message:

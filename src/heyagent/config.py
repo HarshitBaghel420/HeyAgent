@@ -90,8 +90,17 @@ DEFAULTS: dict[str, Any] = {
         # The floating agent bubble (`heyagent bubble`). These keys work from any app.
         "next_agent_key": "ctrl+alt+h",
         "prev_agent_key": "ctrl+alt+shift+h",
-        "size": 60,  # orb diameter in pixels
+        "size": 60,  # cloud size in pixels (it is about 1.3x as wide)
         "position": "top",  # "top" (center) or "top-right"; dragging it remembers where you left it
+    },
+    # Let Claude Code read the screen and use your apps with its own cursor, through Cua Driver
+    # (free, open source: https://github.com/trycua/cua). Off by default. Needs approvals = "voice":
+    # looking is free, every click / keystroke is asked out loud first.
+    "computer_use": {
+        "enabled": False,
+        "command": "cua-driver",
+        "args": ["mcp"],
+        "env": {},
     },
     "agents": {
         "claude": {
@@ -218,6 +227,11 @@ speed = 1.05
 # Preview voices with `heyagent voices --play`. Favourites: af_heart, af_bella, am_michael,
 # am_fenrir, bf_emma, bm_george (very Jarvis), bm_fable
 
+
+[computer_use]
+# Let Claude read your screen and use your apps with its own cursor (needs Cua Driver:
+# irm https://cua.ai/driver/install.ps1 | iex). Every click and keystroke is asked out loud first.
+enabled = false
 
 [agents.claude]
 voice = "af_heart"
