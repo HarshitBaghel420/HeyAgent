@@ -410,11 +410,16 @@ class ApprovalScreen(ModalScreen[None]):
                                    title_align="left", border_style="#334155", style="on #0b0e14"),
                              id="approval-detail")
             keys = Text()
-            for key, label, col in (("Y", "Allow", "#22c55e"), ("A", "Always this call", AMBER), ("N", "Deny", "#ef4444")):
+            once = bool(self.req.get("once"))  # e.g. taking over the real mouse: no "always"
+            choices = [("Y", "Allow", "#22c55e"), ("A", "Always this call", AMBER), ("N", "Deny", "#ef4444")]
+            for key, label, col in choices:
+                if once and key == "A":
+                    continue
                 keys.append(f" {key} ", style=f"bold {BG} on {col}")
                 keys.append(f" {label}    ", style=TEXT)
             yield Static(keys, id="approval-keys")
-            yield Static(Text("…or just say “yes”, “no” or “yes, always”.", style=f"italic {MUTED}"))
+            hint = "…or just say “yes” or “no”." if once else "…or just say “yes”, “no” or “yes, always”."
+            yield Static(Text(hint, style=f"italic {MUTED}"))
 
     def on_mount(self) -> None:
         self.query_one("#approval-box").styles.border = ("heavy", AMBER)

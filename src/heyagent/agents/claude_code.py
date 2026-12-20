@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from heyagent import paths
+from heyagent import computer, paths
 
 from heyagent.agents.activity import describe_tool
 from heyagent.agents.base import CliAgent
@@ -17,20 +17,41 @@ class ClaudeCodeAgent(CliAgent):
     type_name = "claude-code"
     default_command = "claude"
 
+    @property
+    def computer_use(self) -> bool:
+        """Screen reading + app control through Cua Driver. Only with voice approvals, so every click
+        and keystroke is asked out loud first."""
+        return computer.enabled(self.cfg.get("computer_use")) and self.cfg.get("approvals", "voice") == "voice"
+
     def build_args(self, session_id: str | None) -> list[str]:
+        prompt = self.prompt + (" " + computer.PROMPT if self.computer_use else "")
         args = [
             "-p",
             "--output-format",
             "stream-json",
             "--verbose",
             "--append-system-prompt",
-            " ".join(self.prompt.split()),
+            " ".join(prompt.split()),
         ]
         if session_id:
             args += ["--resume", session_id]
         if self.cfg.get("approvals", "voice") == "voice":
             args += ["--settings", str(self.approval_settings_file())]
+        if self.computer_use:
+            args += ["--mcp-config", str(computer.write_mcp_config(self.cfg.get("computer_use"), paths.data_dir()))]
         return args
+
+    def check(self) -> tuple[bool, str]:
+        ok, detail = super().check()
+        cu = self.cfg.get("computer_use")
+        if ok and computer.enabled(cu):
+            if self.cfg.get("approvals", "voice") != "voice":
+                detail += "; computer use is OFF because it needs approvals = \"voice\""
+            elif computer.driver_path(cu):
+                detail += f"; computer use via {computer.driver_path(cu)}"
+            else:
+                detail += f"; computer use: '{computer.settings(cu)['command']}' not found (install Cua Driver)"
+        return ok, detail
 
     def extra_env(self) -> dict[str, str]:
         return {"HEYAGENT_APPROVAL_TIMEOUT": str(self.cfg.get("approval_timeout", 90))}

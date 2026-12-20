@@ -16,6 +16,7 @@ import time
 import uuid
 from typing import IO, Any
 
+from heyagent import computer
 from heyagent.agents.activity import describe_tool
 
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
@@ -54,7 +55,8 @@ def _output(decision: str, reason: str) -> dict[str, Any]:
     }
 
 
-def ask_daemon(data: dict[str, Any], agent: str, timeout: float) -> dict[str, Any] | None:
+def ask_daemon(data: dict[str, Any], agent: str, timeout: float, summary: str | None = None,
+               tool_key: str | None = None, once: bool = False) -> dict[str, Any] | None:
     from heyagent.control import ControlClient
 
     try:
@@ -65,9 +67,13 @@ def ask_daemon(data: dict[str, Any], agent: str, timeout: float) -> dict[str, An
     tool = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
     detail = tool_input.get("command") or tool_input.get("file_path") or tool_input.get("url") or ""
+    if computer.is_computer_tool(tool):
+        detail = json.dumps(tool_input, ensure_ascii=False)
     client.send({
-        "cmd": "approval_request", "id": rid, "agent": agent, "tool": tool,
-        "summary": describe_tool(tool, tool_input), "detail": str(detail)[:400],
+        "cmd": "approval_request", "id": rid, "agent": agent, "tool": tool_key or tool,
+        "summary": summary or describe_tool(tool, tool_input), "detail": str(detail)[:400],
+        # once: ask every time; "yes, always" doesn't cover it (computer-use takeovers)
+        "once": once,
     })
     deadline = time.monotonic() + timeout
     try:
@@ -97,10 +103,26 @@ def main(stdin: IO[str] | None = None, stdout: IO[str] | None = None) -> int:
         data = json.load(stdin)
     except (json.JSONDecodeError, ValueError):
         return 0
-    if not needs_approval(data):
-        return 0
     agent = os.environ.get("HEYAGENT_AGENT", "claude")
     timeout = float(os.environ.get("HEYAGENT_APPROVAL_TIMEOUT", "90"))
+    tool = str(data.get("tool_name", ""))
+    if computer.is_computer_tool(tool) and data.get("permission_mode") != "bypassPermissions":
+        tool_input = data.get("tool_input") or {}
+        kind = computer.classify(tool, tool_input)
+        if kind == computer.READ:
+            # Looking at the screen needs no question, but print mode would refuse it unasked.
+            stdout.write(json.dumps(_output("allow", "Reading the screen is allowed during a HeyAgent call")))
+            stdout.flush()
+            return 0
+        takeover = kind == computer.TAKEOVER
+        result = ask_daemon(data, agent, timeout, summary=computer.describe(tool, tool_input),
+                            tool_key=f"{tool}:takeover" if takeover else tool, once=takeover)
+        if result is not None:
+            stdout.write(json.dumps(result))
+            stdout.flush()
+        return 0
+    if not needs_approval(data):
+        return 0
     result = ask_daemon(data, agent, timeout)
     if result is not None:
         stdout.write(json.dumps(result))
