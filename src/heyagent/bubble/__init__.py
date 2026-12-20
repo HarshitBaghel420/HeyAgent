@@ -1,4 +1,4 @@
-"""Floating agent bubble: a small always-on-top orb in the active agent's color."""
+"""Floating agent bubble: a small always-on-top cloud in the active agent's color."""
 
 from __future__ import annotations
 

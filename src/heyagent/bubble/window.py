@@ -22,7 +22,7 @@ from heyagent.bubble.model import STATE_LABEL, BubbleModel
 from heyagent.control import ControlClient
 
 FPS = 60
-GLOW = 34  # transparent margin around the orb, for its glow and rings
+GLOW = 34  # transparent margin around the cloud, for its glow and rings
 PILL_MAX = 460
 STRIP_H = 34
 
@@ -39,6 +39,27 @@ def mix(a: str, b: str, t: float) -> str:
     g = ca.green() + (cb.green() - ca.green()) * t
     bl = ca.blue() + (cb.blue() - ca.blue()) * t
     return QColor(int(r), int(g), int(bl)).name()
+
+
+# The cloud, in a 64 x 48 design grid: three puffs on a flat base (same shape as the design mockup).
+_PUFFS = ((17.0, 29.5, 12.5), (35.0, 21.5, 14.5), (48.0, 31.0, 11.0))
+_BASE = (17.0, 29.0, 31.0, 13.0)  # x, y, w, h
+_CLOUD_CENTER = (32.5, 25.0)
+_CLOUD_W = 56.0
+
+
+def cloud_path(center: QPointF, r: float) -> QPainterPath:
+    """A cloud about 2.6 r wide and 1.6 r tall, centered on `center`."""
+    k = (2.6 * r) / _CLOUD_W
+    ox, oy = center.x() - _CLOUD_CENTER[0] * k, center.y() - _CLOUD_CENTER[1] * k
+    bx, by, bw, bh = _BASE
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(ox + bx * k, oy + by * k, bw * k, bh * k), 2 * k, 2 * k)
+    for x, y, pr in _PUFFS:  # union one puff at a time: overlaps in one path would leave holes
+        puff = QPainterPath()
+        puff.addEllipse(QPointF(ox + x * k, oy + y * k), pr * k, pr * k)
+        path = path.united(puff)
+    return path.simplified()
 
 
 def approach(cur: float, target: float, rate: float, dt: float) -> float:
@@ -120,7 +141,7 @@ class Bubble(QWidget):
 
         self._t0 = time.monotonic()
         self._last = self._t0
-        self._expand = 0.0  # 0 = orb, 1 = pill
+        self._expand = 0.0  # 0 = cloud, 1 = pill
         self._width = float(self.S)  # current pill width
         self._level = 0.0
         self._strip = 0.0
@@ -195,7 +216,7 @@ class Bubble(QWidget):
         strip_w = 0
         if self._strip > 0.01:
             strip_w = len(self.model.agents) * 30 + 24 + QFontMetrics(self.text_font).horizontalAdvance(self.model.label()) + 24
-        w = int(max(self._width, strip_w, self.S)) + GLOW * 2
+        w = int(max(self._width, strip_w, self.S * 1.34)) + GLOW * 2
         h = self.S + GLOW * 2 + (STRIP_H + 8 if self._strip > 0.01 else 0)
         return w, h
 
@@ -243,15 +264,16 @@ class Bubble(QWidget):
     def _orb(self, p: QPainter, center: QPointF, r: float, color: QColor, alpha: float, icon: str) -> None:
         base = color.name()
         light, dark = mix(base, "#ffffff", 0.38), mix(base, "#000000", 0.32)
-        g = QRadialGradient(QPointF(center.x() - r * 0.32, center.y() - r * 0.44), r * 1.55)
+        g = QRadialGradient(QPointF(center.x() - r * 0.45, center.y() - r * 0.6), r * 2.0)
         g.setColorAt(0.0, qcolor(light, alpha))
         g.setColorAt(0.5, qcolor(base, alpha))
         g.setColorAt(1.0, qcolor(dark, alpha))
-        p.setPen(QPen(QColor(255, 255, 255, int(58 * alpha)), 1.0))
+        p.setPen(QPen(QColor(255, 255, 255, int(70 * alpha)), 1.0))
         p.setBrush(g)
-        p.drawEllipse(center, r, r)
-        s = r * 0.95
-        self._icon(icon, "#ffffff").render(p, QRectF(center.x() - s / 2, center.y() - s / 2, s, s))
+        p.drawPath(cloud_path(center, r))
+        s = r * 0.8
+        cy = center.y() + r * 0.22  # the icon sits on the cloud's body, under the big puff
+        self._icon(icon, "#ffffff").render(p, QRectF(center.x() - s / 2, cy - s / 2, s, s))
 
     def paintEvent(self, _event) -> None:  # noqa: ANN001
         p = QPainter(self)
@@ -272,13 +294,13 @@ class Bubble(QWidget):
         top = GLOW
         r = S / 2
 
-        # The pill grows out of the orb, centered on where the orb sits.
+        # The pill grows out of the cloud, centered on where the cloud sits.
         pill_w = self._width
         pill = QRectF(cx - pill_w / 2, top, pill_w, S)
         idle = state in ("idle", "muted", "offline")
         breathe = 1 + (0.035 * math.sin(t * 2.0) if state == "idle" else 0)
         orb_r = (r * breathe) * (1 - e) + (r - 8) * e
-        orb_c = QPointF(cx * (1 - e) + (pill.left() + r) * e, top + r)
+        orb_c = QPointF(cx * (1 - e) + (pill.left() + r + 3) * e, top + r)
 
         # Glow
         room = r + GLOW - 8  # the glow and rings must stay inside the window
@@ -289,7 +311,7 @@ class Bubble(QWidget):
             gg.setColorAt(1.0, qcolor(color.name(), 0))
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(gg)
-            p.drawEllipse(orb_c, glow_r + 6, glow_r + 6)
+            p.drawEllipse(orb_c, (glow_r + 6) * 1.3, glow_r + 6)
 
         # Pill background
         if e > 0.02:
@@ -299,14 +321,14 @@ class Bubble(QWidget):
             p.setBrush(QColor(12, 15, 22, int(236 * e)))
             p.drawPath(path)
 
-        # Listening / hearing: rings pulse out of the orb
+        # Listening / hearing: cloud outlines pulse out
         if state in ("listening", "hearing") and e < 0.5:
             for k in range(2):
                 ph = ((t / 1.6) + k * 0.5) % 1.0
                 rr = min(room, orb_r * (1 + 0.6 * ph + (0.2 * self._level if state == "hearing" else 0)))
                 p.setPen(QPen(qcolor(color.name(), 0.7 * (1 - ph) * (1 - e)), 2.0))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawEllipse(orb_c, rr, rr)
+                p.drawPath(cloud_path(orb_c, rr))
 
         # Thinking: a light sweeps around the edge
         if state == "thinking" and e < 0.5:
@@ -317,7 +339,7 @@ class Bubble(QWidget):
             cg.setColorAt(1.0, qcolor(color.name(), 0.0))
             p.setPen(QPen(cg, 3.2))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawEllipse(orb_c, orb_r + 4, orb_r + 4)
+            p.drawPath(cloud_path(orb_c, orb_r + 3))
 
         self._orb(p, orb_c, orb_r, color, 0.62 if idle else 1.0, m.icon())
         if state == "muted":

@@ -156,7 +156,7 @@ class BubbleModel:
 
     @property
     def expanded(self) -> bool:
-        """The orb stretches into a pill when there's something to read."""
+        """The cloud stretches into a pill when there's something to read."""
         state = self.effective_state
         return state == "approval" or (state == "speaking" and bool(self.caption))
 
@@ -194,7 +194,7 @@ class BubbleModel:
         return [{"cmd": "select", "agent": target}]
 
     def click(self) -> list[dict[str, Any]]:
-        """A click on the orb: interrupt while speaking, otherwise start talking to the agent."""
+        """A click on the cloud: interrupt while speaking, otherwise start talking to the agent."""
         state = self.effective_state
         if state == "offline":
             return []

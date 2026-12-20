@@ -97,7 +97,7 @@ You can also type in the box at the bottom; the reply is still spoken.
 
 ## The floating bubble
 
-A small orb that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk, sweeps a light around its edge while thinking, and stretches into a pill to show what the agent is saying or to ask for your OK (with Allow / Deny buttons).
+A small cloud that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk, runs a light around its outline while thinking, and stretches into a pill to show what the agent is saying or to ask for your OK (with Allow / Deny buttons).
 
 ![The floating bubble](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/bubble.png)
 
