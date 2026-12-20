@@ -232,6 +232,42 @@ engine = "openwakeword"
 openwakeword_models = { claude = "C:/models/hey_claude.onnx", codex = "C:/models/hey_codex.onnx" }
 ```
 
+## Computer use (let Claude see and use your apps)
+
+HeyAgent can let Claude Code read what's on your screen and work your apps with **its own cursor**, separate from
+yours, through [Cua Driver](https://github.com/trycua/cua) (free, open source, MIT). Ask "Hey Claude, what does
+the error in that dialog say?" or "Hey Claude, open Notepad and write my standup notes".
+
+It is **off by default**. To turn it on:
+
+```powershell
+irm https://cua.ai/driver/install.ps1 | iex     # Windows. macOS / Linux: see the Cua Driver README
+```
+
+```toml
+[computer_use]
+enabled = true
+```
+
+Run `heyagent doctor` to check that `cua-driver` is found, then restart HeyAgent (`heyagent stop`, then `heyagent`).
+
+**How it stays safe**
+
+- **Looking is free, acting asks.** Screenshots and reading an app's text run without a question. Every click,
+  keystroke or app launch is asked out loud first, for example "Claude wants to click "Save", type "hello" and
+  press enter. Yes or no?" Say "yes, always" to stop being asked for that kind of action for the rest of the call.
+- **Your mouse stays yours.** Claude acts in the background: its clicks and typing go straight to the app, so your
+  real pointer and the window you're using are left alone, and a separate agent cursor shows where it's working.
+- **Taking over always asks.** Some apps don't accept background input (web pages in Chrome or Edge, Electron
+  apps like VS Code, Slack or Discord, terminals, and windows covered by others). For those Claude has to borrow
+  your real mouse and keyboard for a moment. HeyAgent asks every time ("Claude wants to take over your mouse and
+  keyboard for a moment to click "Send". Yes or no?"), and "yes, always" never covers it.
+- **Needs voice approvals.** Computer use only turns on with `approvals = "voice"`, and only for Claude Code.
+  Say "no" to refuse one action. Press `Ctrl+E` (end the call) to stop Claude right away; that also forgets
+  every "yes, always".
+
+Keyboard focus is shared, so Claude can't type into one app while you type into another.
+
 ## Running at startup (Windows)
 
 Press `Win+R`, type `shell:startup`, and add a shortcut with target:

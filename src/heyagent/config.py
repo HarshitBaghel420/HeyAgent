@@ -86,6 +86,15 @@ DEFAULTS: dict[str, Any] = {
         "elevenlabs_voice_id": "JBFqnCBsd6RMkjVDRZzb",
         "elevenlabs_model": "eleven_flash_v2_5",
     },
+    # Let Claude Code read the screen and use your apps with its own cursor, through Cua Driver
+    # (free, open source: https://github.com/trycua/cua). Off by default. Needs approvals = "voice":
+    # looking is free, every click / keystroke is asked out loud first.
+    "computer_use": {
+        "enabled": False,
+        "command": "cua-driver",
+        "args": ["mcp"],
+        "env": {},
+    },
     "agents": {
         "claude": {
             "type": "claude-code",
@@ -211,6 +220,11 @@ speed = 1.05
 # Preview voices with `heyagent voices --play`. Favourites: af_heart, af_bella, am_michael,
 # am_fenrir, bf_emma, bm_george (very Jarvis), bm_fable
 
+
+[computer_use]
+# Let Claude read your screen and use your apps with its own cursor (needs Cua Driver:
+# irm https://cua.ai/driver/install.ps1 | iex). Every click and keystroke is asked out loud first.
+enabled = false
 
 [agents.claude]
 voice = "af_heart"

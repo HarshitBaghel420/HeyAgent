@@ -47,6 +47,10 @@ def describe_tool(name: str, inp: dict[str, Any] | None) -> str:
         return "Updating the plan"
     if n == "github_issues":
         return "Checking GitHub for new issues"
+    if n.startswith("mcp__cua__"):
+        from heyagent import computer
+
+        return computer.activity(name, inp)
     if n.startswith("mcp__"):
         parts = name.split("__")
         return f"Using {parts[1]}: {parts[-1]}" if len(parts) >= 3 else f"Using {name}"
