@@ -615,7 +615,7 @@ class HeyAgentApp(App):
                 self._system_line(f"you {verdict}" if ev.get("decision") != "timeout" else verdict,
                                   color="#22c55e" if ev.get("decision") in ("allow", "always") else "#ef4444",
                                   icon="✓" if ev.get("decision") in ("allow", "always") else "✕")
-        elif t == "user_speaking":
+        elif t == "user_speaking" and ev.get("agent"):
             self.hearing = True
         elif t == "wake":
             self._system_line(f"{ev.get('label')} picked up", color=self._color_of(ev.get("agent")), icon="●")

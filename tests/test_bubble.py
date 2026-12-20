@@ -160,3 +160,23 @@ def test_bubble_window_renders(tmp_path, monkeypatch):
     assert set(b._buttons) == {"allow", "deny"}
     b.close()
     app.processEvents()
+
+
+def test_shows_hearing_while_sleeping_until_wake_check_ends():
+    m = model()
+    m.apply({"type": "user_speaking", "agent": None})
+    assert m.effective_state == "hearing"
+    m.apply({"type": "ignored", "text": "hello there"})
+    assert m.effective_state == "idle"
+    m.apply({"type": "user_speaking", "agent": None})
+    m.hearing_at -= 60  # no end of speech ever came
+    assert m.effective_state == "idle"
+
+
+def test_barge_in_clears_caption_and_shows_hearing():
+    m = model(state="speaking", active="claude")
+    m.apply({"type": "speaking", "text": "a long answer"})
+    m.apply({"type": "barge_in", "agent": "claude"})
+    assert m.caption == "" and not m.expanded
+    m.apply({"type": "state", "state": "listening", "agent": "claude"})
+    assert m.effective_state == "hearing"

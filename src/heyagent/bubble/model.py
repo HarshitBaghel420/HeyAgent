@@ -17,6 +17,7 @@ TYPE_COLORS = {
 }
 FALLBACK = ["#f472b6", "#22d3ee", "#fb923c", "#84cc16", "#e879f9"]
 AMBER = "#fbbf24"
+HEARING_MAX_S = 12.0  # stop showing "hearing you" if no end of speech ever arrives
 GREY = "#7c8aa5"
 
 # Agent type -> icon in heyagent/bubble/icons.py
@@ -54,6 +55,7 @@ class BubbleModel:
         self.muted = False
         self.connected = False
         self.hearing = False
+        self.hearing_at = 0.0
         self.level = 0.0
         self.caption = ""
         self.approval: dict[str, Any] | None = None
@@ -90,7 +92,7 @@ class BubbleModel:
             self.muted = bool(ev.get("muted"))
             if ev.get("selected"):
                 self.selected = ev["selected"]
-            if self.state != "listening":
+            if self.state not in ("listening", "idle"):
                 self.hearing = False
             if self.state != "speaking":
                 self.caption = ""
@@ -102,9 +104,12 @@ class BubbleModel:
                 self.agents = [by_name.get(a["name"], a) for a in self.agents] or list(by_name.values())
         elif t == "speaking":
             self.caption = ev.get("text", "")
-        elif t == "user_speaking":
+        elif t in ("user_speaking", "barge_in"):
+            # Also while sleeping: you see the mic hears you before the wake word is checked.
             self.hearing = True
-        elif t == "transcript" and ev.get("role") == "user":
+            self.hearing_at = time.monotonic()
+            self.caption = ""
+        elif t in ("ignored", "wake", "sleep") or (t == "transcript" and ev.get("role") == "user"):
             self.hearing = False
         elif t == "approval":
             self.approval = ev
@@ -146,8 +151,10 @@ class BubbleModel:
             return "approval"
         if self.muted:
             return "muted"
-        if self.state == "listening" and self.hearing:
-            return "hearing"
+        if self.state in ("listening", "idle") and self.hearing:
+            if time.monotonic() - self.hearing_at < HEARING_MAX_S:
+                return "hearing"
+            self.hearing = False
         return self.state
 
     @property
