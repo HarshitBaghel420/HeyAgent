@@ -1,3 +1,3 @@
 """HeyAgent: a voice-first 'Jarvis' for your terminal agents."""
 
-__version__ = "0.2.1"
+__version__ = "1.0.0"
