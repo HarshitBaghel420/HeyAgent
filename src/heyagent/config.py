@@ -100,6 +100,11 @@ DEFAULTS: dict[str, Any] = {
         "size": 60,  # its size in pixels
         "position": "top",  # "top" (center) or "top-right"; dragging it remembers where you left it
     },
+    "web": {
+        # The HeyAgent page in your browser (`heyagent web`). Only this computer can open it.
+        "enabled": True,
+        "port": 4392,  # H-E-Y-A on a phone's keypad
+    },
     # Let Claude Code read the screen and use your apps with its own cursor, through Cua Driver
     # (free, open source: https://github.com/trycua/cua). Off by default. Needs approvals = "voice":
     # looking is free, every click / keystroke is asked out loud first.
@@ -271,6 +276,9 @@ max_messages = 6   # messages to other agents for one request, then they have to
 # Let Claude read your screen and use your apps with its own cursor (needs Cua Driver:
 # irm https://cua.ai/driver/install.ps1 | iex). Every click and keystroke is asked out loud first.
 enabled = false
+
+[web]
+port = 4392   # the page in your browser, http://127.0.0.1:4392 (open it with `heyagent web`)
 
 [agents.claude]
 voice = "af_heart"

@@ -88,6 +88,10 @@ def cmd_status(args) -> int:
     c.close()
     print(f"Running (pid {h.get('pid')}, version {h.get('version') or 'older than 0.2.1'}), "
           f"state: {h.get('state')}, TTS: {h.get('tts')}")
+    from heyagent import web
+
+    if web.address():
+        print(f"  Web page: {web.address()} (open it with `heyagent web`)")
     if h.get("version") != __version__:
         print(f"  This is not the installed version ({__version__}). Run `heyagent stop`, then `heyagent start`.")
     for a in h.get("agents", []):
@@ -130,6 +134,29 @@ def cmd_bubble(args) -> int:
         return 0
     print(f"Bubble is up. {hint} Right-click it to close, or press Ctrl+C here.")
     return bubble.run(cfg, args.config)
+
+
+def cmd_web(args) -> int:
+    """Open the page in the browser, signed in."""
+    import webbrowser
+
+    from heyagent import web
+
+    if not _cfg(args)["web"].get("enabled", True):
+        raise RuntimeError(f"The web page is turned off. Set enabled = true under [web] in {paths.config_path()}, "
+                           "then run `heyagent stop` and `heyagent web`.")
+    if not args.no_start:
+        from heyagent.daemon import ensure_current, running_version
+
+        if running_version() is None:
+            print("Starting HeyAgent in the background...")
+        ensure_current(args.config)
+    link = web.sign_in_link()
+    if not args.link and webbrowser.open(link):
+        print(f"HeyAgent is open in your browser at {web.address()}")
+        return 0
+    print(f"Open this link in a browser on this computer (it works once, for two minutes):\n{link}")
+    return 0
 
 
 def cmd_ask(args) -> int:
@@ -295,6 +322,10 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--no-start", action="store_true", help="don't start the daemon automatically")
     b.add_argument("--detach", action="store_true", help="open it in the background and give the terminal back")
 
+    w = sub.add_parser("web", help="open HeyAgent in your browser (starts the daemon if needed)")
+    w.add_argument("--no-start", action="store_true", help="don't start the daemon automatically")
+    w.add_argument("--link", action="store_true", help="print the link instead of opening a browser")
+
     a = sub.add_parser("ask", help="send a text message to an agent (uses the same session)")
     a.add_argument("agent")
     a.add_argument("text", nargs="*")
@@ -324,8 +355,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 COMMANDS = {
     "init": cmd_init, "run": cmd_run, "start": cmd_start, "stop": cmd_stop, "status": cmd_status,
-    "tui": cmd_tui, "bubble": cmd_bubble, "ask": cmd_ask, "say": cmd_say, "voices": cmd_voices, "devices": cmd_devices,
-    "sessions": cmd_sessions, "doctor": cmd_doctor, "issues": cmd_issues,
+    "tui": cmd_tui, "bubble": cmd_bubble, "web": cmd_web, "ask": cmd_ask, "say": cmd_say, "voices": cmd_voices,
+    "devices": cmd_devices, "sessions": cmd_sessions, "doctor": cmd_doctor, "issues": cmd_issues,
 }
 
 

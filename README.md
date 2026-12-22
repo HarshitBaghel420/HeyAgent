@@ -59,6 +59,7 @@ The first run downloads the speech models once (Whisper `small.en`, about 250 MB
 |---|---|
 | `heyagent` or `heyagent tui` | Open the TUI (starts the background daemon if needed) |
 | `heyagent bubble` | Show the floating agent bubble at the top of your screen (`--detach` gives the terminal back) |
+| `heyagent web` | Open HeyAgent in your browser, at `http://127.0.0.1:4392` |
 | `heyagent start` / `stop` / `status` | Control the background daemon |
 | `heyagent run` | Run the daemon in this terminal, printing the conversation |
 | `heyagent ask claude "summarize the README" --speak` | Text in, reply out (and spoken). Same session as voice |
@@ -162,6 +163,45 @@ size = 60
 ```
 
 The keys need both Ctrl and Alt, so they don't fire while you type. Windows needs nothing extra for them; on macOS, allow your terminal (or Python) under Privacy & Security > Accessibility the first time. On Linux they need X11; on Wayland, scroll on the bubble instead. To open it at login on Windows, add a second startup shortcut with `pythonw -m heyagent bubble`.
+
+## The web page
+
+HeyAgent in your browser, at **http://127.0.0.1:4392** (4392 is H-E-Y-A on a phone's keypad). The bubble fills the room, and the room takes the color of the agent you're talking to. It ripples with your voice, swirls while the agent thinks and pops when you hang up, and what the agent says lights up word by word. The conversation sits next to it, with every step, and you can type there too. When an agent needs your OK, the whole page turns amber.
+
+![HeyAgent in the browser](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/web-speaking.jpg)
+
+```
+heyagent web
+```
+
+This starts HeyAgent if needed and opens the page. There is nothing to install or build: the running HeyAgent serves it. Your microphone and speakers are still used by HeyAgent itself, so the page never asks for the microphone, and you can close it any time.
+
+| Asking for your OK | Agents working together |
+|---|---|
+| ![approval](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/web-approval.jpg) | ![agents working together](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/web-team.jpg) |
+
+| Key | Action |
+|---|---|
+| `T` | Talk without saying the wake word (or click the bubble) |
+| `Esc` | Interrupt the voice, or stop the work |
+| `M` / `E` | Mute the microphone / end the call |
+| `1` to `9` | Switch agent. In a call, the call moves to that agent |
+| `V` | Pick a voice, and hear each one first |
+| `/` | Write a message |
+| `Y` / `A` / `N` | Allow, always, deny |
+| `?` | Everything you can say and press |
+
+It follows your light or dark mode and also fits in a narrow window next to your editor.
+
+**Who can open it:** only a browser on this computer that you let in. `heyagent web` signs the browser in with a link that works once, for two minutes, and the browser stays signed in after that. Other devices can't reach the page, and other websites and other users of the computer are refused, because whoever has the page can talk to your agents and approve what they do. For your phone there is [HeyRemote](#use-it-from-your-phone).
+
+If another program has port 4392, HeyAgent takes the next free one; `heyagent status` shows the address. To change the port or turn the page off:
+
+```toml
+[web]
+enabled = true
+port = 4392
+```
 
 ## Voices
 
@@ -377,6 +417,7 @@ src/heyagent/
   agents/activity.py turns tool calls into short lines like "Running npm test"
   control.py         localhost JSON-lines channel between daemon and TUI (token protected)
   tui.py             Textual interface
+  web/               the page in your browser: a small local server and plain HTML, CSS and JavaScript
   issues/            read-only GitHub issue fetcher: `issues` CLI, config.yaml, agent tool
   tools/             tools the `anthropic` agent type can call (github_issues)
 ```
@@ -397,7 +438,7 @@ pytest
 
 ## Web UI (experimental)
 
-The repo also contains a browser version of the HeyAgent interface, contributed by [@HarshitBaghel420](https://github.com/HarshitBaghel420): a React front end (`src/`, `index.html`) on a small Node server (`server.ts`, `server/`) that ports HeyAgent's engine to TypeScript. It's a preview of the experience rather than a replacement for the Python app: microphone, speech models and agent CLIs are stubbed in the browser, and Claude turns use the Anthropic API when `ANTHROPIC_API_KEY` is set. It also includes a hackathon browser.
+This is not [the web page](#the-web-page) above, which comes with HeyAgent and talks to your real agents. The repo also contains a browser version of the HeyAgent interface, contributed by [@HarshitBaghel420](https://github.com/HarshitBaghel420): a React front end (`src/`, `index.html`) on a small Node server (`server.ts`, `server/`) that ports HeyAgent's engine to TypeScript. It's a preview of the experience rather than a replacement for the Python app: microphone, speech models and agent CLIs are stubbed in the browser, and Claude turns use the Anthropic API when `ANTHROPIC_API_KEY` is set. It also includes a hackathon browser.
 
 ```bash
 npm install
@@ -409,4 +450,4 @@ The npm package `@itsharshdabas/hey-agent` (in `npm/`) is separate: it's only a 
 
 ## License
 
-MIT. Kokoro model: Apache 2.0. Whisper: MIT.
+MIT. Kokoro model: Apache 2.0. Whisper: MIT. The web page's fonts, Onest and JetBrains Mono: SIL Open Font License 1.1.
