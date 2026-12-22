@@ -492,8 +492,10 @@ class Engine:
             self.speaker.say(pick(ACKS) if not switching else f"{self.agents[agent].label} here.")
         if opening:
             self.bus.emit("wake", agent=agent, label=self.agents[agent].label)
-        if self._turn_agent is None:
+        if self._turn_agent is None and self.state != "listening":
             self._set_state("listening")
+        elif opening:  # the same state, but with somebody else: the bubble and the window show who
+            self.bus.emit("state", state=self.state, agent=self.active, selected=self.selected, muted=self.muted)
 
     def _end_conversation(self, say_bye: bool = True) -> None:
         if self.active is None:
