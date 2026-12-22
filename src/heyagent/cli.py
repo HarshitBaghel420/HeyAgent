@@ -118,6 +118,9 @@ def cmd_bubble(args) -> int:
         if running_version() is None:
             print("Starting HeyAgent in the background...")
         ensure_current(args.config)
+    if bubble.is_open():
+        print(bubble.ALREADY_OPEN)
+        return 0
     keys = cfg.get("bubble", {})
     hint = (f"{pretty(keys.get('next_agent_key', 'ctrl+alt+h'))} switches agent, "
             f"{pretty(keys.get('prev_agent_key', 'ctrl+alt+shift+h'))} goes back.")
@@ -126,7 +129,7 @@ def cmd_bubble(args) -> int:
         print(f"Bubble is up. {hint} Right-click it to close.")
         return 0
     print(f"Bubble is up. {hint} Right-click it to close, or press Ctrl+C here.")
-    return bubble.run(cfg)
+    return bubble.run(cfg, args.config)
 
 
 def cmd_ask(args) -> int:
