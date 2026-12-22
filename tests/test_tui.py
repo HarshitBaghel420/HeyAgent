@@ -279,7 +279,8 @@ def test_the_window_reconnects_when_the_daemon_is_back(monkeypatch):
         client.close()  # the daemon goes away
         for _ in range(100):
             await pilot.pause(0.02)
-            if app.client is fresh:
+            # The old rows go away a moment after the new client is in place.
+            if app.client is fresh and len(app.query(AgentRow)) == 1:
                 break
         assert app.connected and app.client is fresh and app.selected == "codex"
         assert [r.agent_name for r in app.query(AgentRow)] == ["codex"]
