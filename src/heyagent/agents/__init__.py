@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from heyagent.agents.anthropic_api import AnthropicAgent
-from heyagent.agents.base import Agent, AgentError, CliAgent
+from heyagent.agents.base import Agent, AgentError, CliAgent, TurnCancelled
 from heyagent.agents.claude_code import ClaudeCodeAgent
 from heyagent.agents.cline import ClineAgent
 from heyagent.agents.codex import CodexAgent
@@ -40,4 +40,4 @@ def build_agents(cfg: dict[str, Any], sessions: SessionStore) -> dict[str, Agent
     return agents
 
 
-__all__ = ["Agent", "AgentError", "CliAgent", "AGENT_TYPES", "build_agents"]
+__all__ = ["Agent", "AgentError", "CliAgent", "TurnCancelled", "AGENT_TYPES", "build_agents"]

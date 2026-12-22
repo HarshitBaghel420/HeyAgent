@@ -6,13 +6,15 @@ const { spawnSync } = require("child_process");
 const args = process.argv.slice(2);
 const win = process.platform === "win32";
 
+// No shell: cmd.exe split `-c "import heyagent"` into words on Windows, so an installed HeyAgent was
+// never found through Python, and it did the same to any argument with a space in it.
 function found(cmd, cmdArgs) {
-  const r = spawnSync(cmd, cmdArgs, { stdio: "ignore", shell: win });
+  const r = spawnSync(cmd, cmdArgs, { stdio: "ignore", windowsHide: true });
   return !r.error && r.status === 0;
 }
 
 function run(cmd, cmdArgs) {
-  const r = spawnSync(cmd, cmdArgs, { stdio: "inherit", shell: win });
+  const r = spawnSync(cmd, cmdArgs, { stdio: "inherit" });
   process.exit(r.status === null ? 1 : r.status);
 }
 

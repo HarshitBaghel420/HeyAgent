@@ -1,4 +1,4 @@
-import os
+import threading
 import time
 
 import pytest
@@ -133,7 +133,9 @@ def test_every_agent_type_has_an_svg_icon():
         assert data.startswith("<svg") and "{ink}" not in data and "#ffffff" in data
 
 
-def test_bubble_window_renders(tmp_path, monkeypatch):
+@pytest.fixture
+def window(tmp_path, monkeypatch):
+    """The real window, drawn off screen, without a daemon. `sent` collects what it would tell the daemon."""
     pytest.importorskip("PySide6.QtSvg")
     monkeypatch.setenv("HEYAGENT_HOME", str(tmp_path))
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -141,25 +143,254 @@ def test_bubble_window_renders(tmp_path, monkeypatch):
         from PySide6.QtWidgets import QApplication
     except ImportError as e:  # Qt installed but its system libraries aren't
         pytest.skip(str(e))
-    from heyagent import config
-    from heyagent.bubble.window import Bubble
+    from PySide6.QtCore import QPointF
 
+    from heyagent import config
+    from heyagent.bubble import window as w
+
+    class Link:
+        def __init__(self, _bridge):
+            self.sent = []
+
+        def send(self, cmds):
+            self.sent += cmds
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(w, "DaemonLink", Link)
+    monkeypatch.setattr(w.hk.GlobalHotkeys, "start", lambda self: None)
     app = QApplication.instance() or QApplication([])
-    b = Bubble(config.load())
+    b = w.Bubble(config.load())
+    b._ask_mouse = False  # the tests move the mouse
     b.model.connect({"agents": AGENTS, "selected": "claude", "state": "idle"})
-    for ev in ({"type": "state", "state": "listening", "agent": "claude"},
-               {"type": "state", "state": "thinking", "agent": "claude"},
-               {"type": "speaking", "text": "hello"},
-               {"type": "state", "state": "speaking", "agent": "claude"},
-               {"type": "approval", "id": "1", "agent": "claude", "summary": "Edit a.py"}):
-        b.model.apply(ev)
-        for _ in range(8):
-            b._last -= 0.1  # pretend frames are 100 ms apart, so animations settle
+    b.sent = b.link.sent
+
+    def run(seconds=1.0):
+        for _ in range(int(seconds * 20)):  # pretend frames are 50 ms apart, so animations settle
+            b._last -= 0.05
             b._tick()
         assert not b.grab().isNull()
-    assert set(b._buttons) == {"allow", "deny"}
+
+    def click(at):
+        b._mouse = QPointF(at)
+        b._click()
+
+    b.run, b.click = run, click
+    yield b
     b.close()
     app.processEvents()
+
+
+def test_bubble_window_renders_every_state(window):
+    b = window
+    for ev in ({"type": "state", "state": "listening", "agent": "claude"},
+               {"type": "user_speaking"}, {"type": "user_quiet", "transcribing": True},
+               {"type": "transcript", "role": "user", "agent": "claude", "text": "fix it"},
+               {"type": "state", "state": "thinking", "agent": "claude"},
+               {"type": "activity", "agent": "claude", "text": "Running npm test"},
+               {"type": "state", "state": "speaking", "agent": "claude"},
+               {"type": "speaking", "text": "hello " * 60, "seconds": 5},
+               {"type": "level", "value": 0.0, "voice": 0.1},
+               {"type": "error", "message": "x" * 300}):
+        b.model.apply(ev)
+        b.run(0.5)
+    b.model.disconnect()
+    b.run()
+    assert b._page is None and b._expand == 0
+
+
+def test_a_question_can_be_answered_with_the_mouse(window):
+    from PySide6.QtCore import QPointF
+
+    b = window
+    ask = {"type": "approval", "id": "1", "agent": "claude", "summary": "Edit a.py"}
+    b.model.apply(ask)
+    b.run()
+    assert not b._buttons  # it only just appeared: a click on its way to something else is no answer
+    b.model.approval_at -= 1
+    b.run(0.1)
+    assert list(b._buttons) == ["allow", "always", "deny"]
+    for key in list(b._buttons):
+        b.click(b._buttons[key].center())
+    assert [c["decision"] for c in b.sent] == ["allow", "always", "deny"] and b.sent[0]["id"] == "1"
+    b.sent.clear()
+    b.click(b._pill_at.topLeft() + QPointF(40, 30))  # next to the buttons: nothing happens
+    assert b.sent == []
+    b.model.apply({**ask, "id": "2", "once": True})
+    b.model.approval_at -= 1
+    b.run(0.1)
+    assert list(b._buttons) == ["allow", "deny"]
+
+
+def test_resting_the_mouse_on_the_bubble_opens_its_controls(window):
+    b = window
+    b.run(0.2)
+    assert b._page is None
+    b._mouse, b._moved_at = b._row, time.monotonic()
+    b._on_since = time.monotonic() - 1
+    b.run()
+    assert b._hover and b._page.pill.kind == "hover" and list(b._buttons) == ["mute"]
+    assert "Hey Claude" in b._page.pill.text
+    b.click(b._buttons["mute"].center())
+    b.click(b._agents_at["gemini"].center())
+    assert b.sent == [{"cmd": "mute", "value": True}, {"cmd": "select", "agent": "gemini"}]
+    b._mouse, b._off_since = None, time.monotonic() - 1
+    b.model.switched_at = 0
+    b.run()
+    b._off_since = time.monotonic() - 1
+    b.run()
+    assert not b._hover and b._page is None and not b._agents_at
+
+
+def test_only_the_cloud_can_be_clicked_not_the_glow_around_it(window):
+    b = window
+    b.run(0.2)
+    from PySide6.QtCore import QPointF
+
+    b.click(QPointF(4, 4))
+    assert b.sent == []
+    b.click(b._row)
+    assert b.sent == [{"cmd": "talk", "agent": "claude"}]
+
+
+def test_long_captions_follow_the_voice(window):
+    b = window
+    text = "The export button fails because the link is removed too early. " * 4
+    b.model.apply({"type": "state", "state": "speaking", "agent": "claude"})
+    b.model.apply({"type": "speaking", "text": text, "seconds": 20})
+    b.run(0.4)
+    page = b._page
+    assert len(page.lines) > 3 and " ".join(page.lines) == text.strip()  # nothing is cut off
+    assert b._scroll < 0.1  # starts at the beginning
+    b.model.spoken_at -= 30
+    b.run(3)
+    assert b._scroll > len(page.lines) - 2.2
+
+
+def test_the_bubble_opens_inside_the_screen(window):
+    b = window
+    geo = b._screen()
+    from PySide6.QtCore import QPoint
+
+    b.model.apply({"type": "error", "message": "Something long enough to need a wide bubble with two lines of text."})
+    for x, y in ((geo.left() + 20, geo.top() + 10), (geo.right() - 20, geo.bottom() - 70)):
+        b._anchor = QPoint(x, y)
+        b._keep_on_screen()
+        b.run(1.5)
+        at = b._pill_at.translated(b.pos())
+        assert geo.left() <= at.left() and at.right() <= geo.right() + 1
+        assert geo.top() <= at.top() and at.bottom() <= geo.bottom() + 1
+
+
+def test_a_touchpad_does_not_race_through_the_agents(window):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QPoint
+
+    for _ in range(12):
+        window.wheelEvent(SimpleNamespace(angleDelta=lambda: QPoint(0, -15)))
+    assert window.sent == [{"cmd": "select", "agent": "codex"}]
+
+
+def test_the_bubble_can_start_heyagent(window):
+    done = threading.Event()
+
+    def start():
+        done.set()
+        raise RuntimeError("port is taken")
+
+    window._start = start
+    window.model.disconnect()
+    window.run(0.2)
+    window.click(window._row)
+    assert done.wait(5)
+    from PySide6.QtWidgets import QApplication
+
+    end = time.monotonic() + 5
+    while not window.model.error[1] and time.monotonic() < end:
+        QApplication.processEvents()
+    assert window.model.pill().text == "port is taken"
+
+
+def test_only_one_bubble_at_a_time(window):
+    from heyagent import bubble
+
+    assert not bubble.is_open()
+    lock = bubble._lock()
+    assert lock.tryLock(0)
+    assert bubble.is_open()
+    lock.unlock()
+    assert not bubble.is_open()
+
+
+def test_lines_are_wrapped_and_long_words_cut(window):
+    from PySide6.QtGui import QFontMetrics
+
+    from heyagent.bubble.window import wrap
+
+    fm = QFontMetrics(window.text_font)
+    lines = wrap("run " + "a/very/long/path" * 10 + " now", fm, 200)
+    assert all(fm.horizontalAdvance(line) <= 200 for line in lines)
+    assert "".join(lines).replace(" ", "") == "run" + "a/very/long/path" * 10 + "now"
+    assert wrap("", fm, 200) == [""]
+
+
+def test_muting_does_not_hide_a_working_agent():
+    m = model(state="thinking", active="claude", muted=True)
+    assert m.effective_state == "thinking"
+    m.apply({"type": "state", "state": "idle", "agent": None, "muted": True})
+    assert m.effective_state == "muted"
+    assert m.click() == [{"cmd": "mute", "value": False}, {"cmd": "talk", "agent": "claude"}]
+
+
+def test_errors_open_the_bubble_and_can_be_closed():
+    m = model(state="thinking", active="codex")
+    m.apply({"type": "error", "agent": "codex", "message": "Codex isn't signed in."})
+    pill = m.pill()
+    assert (pill.kind, pill.title, pill.text) == ("error", "CODEX HAD A PROBLEM", "Codex isn't signed in.")
+    assert m.pill(now=time.monotonic() + 60) is None
+    assert m.press("dismiss") == [] and m.pill() is None
+
+
+def test_shows_what_you_said_and_what_the_agent_does():
+    m = model(state="listening", active="claude")
+    m.apply({"type": "transcript", "role": "user", "agent": "claude", "text": "run the tests"})
+    assert (m.pill().title, m.pill().text) == ("YOU", "run the tests")
+    m.apply({"type": "state", "state": "thinking", "agent": "claude"})
+    m.apply({"type": "activity", "agent": "claude", "text": "Running npm test"})
+    later = time.monotonic() + 3
+    assert m.pill(now=later).title == "CLAUDE CODE · WORKING" and m.pill(now=later).text == "Running npm test"
+    assert m.pill(now=later + 9) is None  # long work doesn't cover the screen...
+    assert m.pill(hover=True, now=later + 9).text == "Running npm test"  # ...but it is there when you look
+    assert m.pill(hover=True).buttons == ("mute", "stop")
+    assert m.press("stop") == [{"cmd": "stop", "cancel": True}]
+    m.apply({"type": "transcript", "role": "user", "agent": "claude", "text": "and lint", "queued": True})
+    assert m.pill().title == "YOU · WAITING FOR CLAUDE CODE"
+
+
+def test_the_caption_knows_how_far_the_voice_is():
+    m = model(state="speaking", active="claude")
+    m.apply({"type": "speaking", "text": "All done.", "seconds": 2})
+    assert m.spoken(m.spoken_at + 1) == pytest.approx(0.5) and m.spoken(m.spoken_at + 9) == 1
+    m.apply({"type": "speaking", "text": "No timing."})
+    assert m.spoken() == 1
+
+
+def test_an_unclear_answer_is_shown_in_the_question():
+    m = model()
+    m.apply({"type": "approval", "id": "1", "agent": "claude", "summary": "Edit a.py", "expires": time.time() + 30})
+    assert 29 < m.time_left() <= 30
+    m.apply({"type": "transcript", "role": "user", "agent": "claude", "text": "maybe"})
+    assert m.approval_heard == "maybe" and m.pill().kind == "approval"
+
+
+def test_nothing_stale_is_left_after_a_reconnect():
+    m = model(state="speaking", active="claude")
+    m.apply({"type": "speaking", "text": "half an answer", "seconds": 60})
+    m.disconnect()
+    m.connect({"agents": AGENTS, "selected": "claude", "state": "speaking", "active": "claude"})
+    assert m.caption == "" and m.pill() is None
 
 
 def test_shows_hearing_while_sleeping_until_wake_check_ends():

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from typing import Any
 
 from heyagent.agents.activity import describe_tool
 from heyagent.agents.base import CliAgent
+from heyagent.proc import NO_WINDOW
 from heyagent.prompts import first_turn_wrapper
 
 _ID_KEYS = ("taskId", "sessionId", "session_id", "task_id")
@@ -82,7 +84,8 @@ class ClineAgent(CliAgent):
         try:
             out = subprocess.run(
                 [exe, "history", "--json", "--limit", "1"], capture_output=True, text=True, timeout=20,
-                cwd=self.workdir, encoding="utf-8", errors="replace",
+                cwd=self.workdir if os.path.isdir(self.workdir) else None, encoding="utf-8", errors="replace",
+                creationflags=NO_WINDOW,
             ).stdout
         except (OSError, subprocess.SubprocessError):
             return None

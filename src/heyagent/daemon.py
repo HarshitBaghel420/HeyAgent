@@ -67,6 +67,20 @@ def run_foreground(cfg_path: str | None = None, quiet: bool = False) -> int:
     return 0
 
 
+START_TIMEOUT = 60.0
+
+
+def _last_error(since: int) -> str:
+    """The reason the daemon gave in the log, so nobody has to go and look for it."""
+    try:
+        with open(paths.log_path(), encoding="utf-8", errors="replace") as f:
+            f.seek(since)
+            lines = [line.strip() for line in f if line.strip()]
+    except OSError:
+        return ""
+    return f" {lines[-1]}" if lines else ""
+
+
 def start_background(cfg_path: str | None = None) -> int:
     """Launch `heyagent run --quiet` detached from this terminal."""
     if daemon_running():
@@ -93,12 +107,16 @@ def start_background(cfg_path: str | None = None) -> int:
         )
     else:
         kwargs["start_new_session"] = True
+    log_size = paths.log_path().stat().st_size
     proc = subprocess.Popen(args, **kwargs)
-    for _ in range(100):
+    # The first start after an install or a reboot is slow on Windows, where the virus scanner reads
+    # every library. 10 seconds were not enough, and the TUI then gave up on a daemon that was fine.
+    end = time.monotonic() + START_TIMEOUT
+    while time.monotonic() < end:
         if daemon_running():
             return proc.pid
         if proc.poll() is not None:
-            raise RuntimeError(f"HeyAgent exited early; see {paths.log_path()}")
+            raise RuntimeError(f"HeyAgent could not start.{_last_error(log_size)} Log: {paths.log_path()}")
         time.sleep(0.1)
     raise RuntimeError(f"HeyAgent did not come up in time; see {paths.log_path()}")
 
@@ -109,7 +127,7 @@ def running_version() -> str | None:
 
     try:
         c = ControlClient(timeout=1.0)
-    except (OSError, ValueError, ConnectionError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     c.close()
     return str(c.hello.get("version") or "")
@@ -124,7 +142,7 @@ def stop_daemon(timeout: float = 10.0) -> bool:
         c = ControlClient(timeout=1.0)
         c.send({"cmd": "shutdown"})
         c.close()
-    except (OSError, ValueError, ConnectionError, json.JSONDecodeError):
+    except (OSError, ValueError):
         pass
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -165,5 +183,5 @@ def ensure_current(cfg_path: str | None = None, log=print) -> int:
 def control_info() -> dict[str, Any] | None:
     try:
         return json.loads(paths.control_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None

@@ -21,6 +21,9 @@ def rms(frame: np.ndarray) -> float:
     return float(np.sqrt(np.mean(f * f)))
 
 
+STEADY_MS = 3600  # this long without the ups and downs of speech is background noise
+
+
 @dataclass
 class SegmentEvent:
     kind: str  # "start" | "end"
@@ -46,9 +49,11 @@ class Segmenter:
     _hot: int = 0
     _quiet: int = 0
     _speech_frames: int = 0
+    _recent: deque = field(default_factory=deque)
 
     def __post_init__(self) -> None:
         self._pre = deque(maxlen=max(1, self.preroll_ms // self.frame_ms))
+        self._recent = deque(maxlen=max(1, STEADY_MS // self.frame_ms))
 
     def is_speech(self, level: float, boost: float = 1.0) -> bool:
         return level > max(self.threshold, self.noise * self.ratio) * boost
@@ -57,7 +62,20 @@ class Segmenter:
         self.in_speech = False
         self._buf = []
         self._pre.clear()
+        self._recent.clear()
         self._hot = self._quiet = self._speech_frames = 0
+
+    def _steady_noise(self) -> float | None:
+        """The level of a constant hum (a fan, an AC) that was taken for speech, else None.
+
+        The background estimate only learns between utterances. A fan that starts up louder than the
+        bar was one endless utterance: the estimate never caught up and the wake word stopped working.
+        Speech swings by a factor of ten or more within a few seconds; a hum hardly moves.
+        """
+        if len(self._recent) < (self._recent.maxlen or 1):
+            return None
+        low, mid, high = np.percentile(np.fromiter(self._recent, dtype=np.float32), (10, 50, 90))
+        return float(mid) if high < low * 2 else None
 
     def feed(self, frame: np.ndarray, boost: float = 1.0, learn_noise: bool = True) -> SegmentEvent | None:
         """Feed one frame (float32 or int16). `boost` raises the bar, e.g. while we're talking.
@@ -88,6 +106,15 @@ class Segmenter:
             return None
 
         self._buf.append(frame)
+        if learn_noise and boost <= 1.0:
+            self._recent.append(level)
+            hum = self._steady_noise() if len(self._buf) % 10 == 0 else None
+            if hum is not None:
+                self.noise = max(self.noise, hum)
+                self.reset()
+                return SegmentEvent("end", None)
+        else:
+            self._recent.clear()
         if speech:
             self._quiet = 0
             self._speech_frames += 1
@@ -95,9 +122,8 @@ class Segmenter:
             self._quiet += 1
         too_long = len(self._buf) * self.frame_ms >= self.max_utterance_s * 1000
         if self._quiet * self.frame_ms >= self.silence_ms or too_long:
-            audio = np.concatenate(self._buf).astype(np.float32)
-            if audio.dtype != np.float32 or np.abs(audio).max(initial=0) > 1.5:
-                audio = audio / 32768.0
+            audio = np.concatenate(self._buf)
+            audio = audio.astype(np.float32) / 32768.0 if audio.dtype == np.int16 else audio.astype(np.float32)
             enough = self._speech_frames * self.frame_ms >= self.min_speech_ms
             self.reset()
             if enough:

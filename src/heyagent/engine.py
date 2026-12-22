@@ -16,11 +16,11 @@ from typing import Any
 
 import numpy as np
 
-from heyagent.agents import Agent, AgentError, build_agents
+from heyagent.agents import Agent, AgentError, TurnCancelled, build_agents
 from heyagent.agents.activity import as_request
 from heyagent.events import EventBus
 from heyagent.sessions import SessionStore
-from heyagent.speech.audio import Microphone, Player, Speaker, chime, pick
+from heyagent.speech.audio import Microphone, Player, Speaker, chime, pick, rescan_devices
 from heyagent.speech.stt import STT, build_stt
 from heyagent.speech.tts import TTS, agent_voice, build_tts
 from heyagent.speech.vad import Segmenter, rms
@@ -36,27 +36,37 @@ _FILLER = {"that's", "thats", "that", "is", "it", "very", "so", "sounds", "just"
 YES_PHRASES = ("go ahead", "go for it", "go on", "do it", "please do", "yes please", "sounds good", "looks good",
                "ship it", "run it", "let's go", "lets go", "make it so", "all good", "of course", "for sure",
                "fair enough", "uh huh", "uh-huh", "mm hmm", "mm-hmm", "why not", "no problem", "no worries",
-               "not a problem", "don't mind", "dont mind", "do not mind", "kar do", "karo")
+               "not a problem", "don't mind", "dont mind", "do not mind", "kar do", "karo",
+               "just this once", "only this once", "just once", "only once", "just this time", "only this time")
 NO_WORDS = {"no", "nope", "nah", "don't", "dont", "stop", "cancel", "deny", "denied", "wait", "hold", "negative",
             "never", "skip", "abort", "reject", "refuse", "nahi", "mat"}
-NO_PHRASES = ("not now", "not yet", "do not", "hang on")
-ALWAYS_PHRASES = ("always", "don't ask", "dont ask", "every time", "for the rest", "stop asking")
+NO_PHRASES = ("not now", "not yet", "not this time", "do not", "hang on")
+# "Always" and "don't ask again" both contain words that mean something else on their own.
+STOP_ASKING = ("don't ask me again", "dont ask me again", "don't ask again", "dont ask again", "don't ask me",
+               "dont ask me", "don't ask", "dont ask", "do not ask", "stop asking", "never ask", "no need to ask")
 
 
 def classify_approval(text: str) -> str | None:
     """'yes' / 'sure, go ahead' / 'yeah no problem' -> allow, 'no wait' -> deny, 'yes always' -> always, else None.
 
     Friendly phrases that contain a "no" word ("no problem", "why not", "I don't mind") are taken out
-    first, so they count as a yes. Any remaining no word wins over a yes ("yes, wait" is a no): a
-    missed yes costs a second try, a wrong yes runs something the user didn't want.
+    first, so they count as a yes. Any remaining no word wins over a yes ("yes, wait" is a no), and
+    over an always ("I always say no", "don't always do that"): a missed yes costs a second try, a
+    wrong yes runs something the user didn't want.
     """
     low = " ".join(text.lower().replace("’", "'").replace("-", " ").split())
     low = low.replace("uh huh", "uh-huh").replace("mm hmm", "mm-hmm")
     if not low.strip(" .,!?;:"):
         return None
-    if any(p in low for p in ALWAYS_PHRASES) and not low.startswith(("no", "nope", "nah")):
-        return "always"
     plain = " " + " ".join(w.strip(".,!?;:\"'") for w in low.split()) + " "
+    always = False
+    for p in STOP_ASKING:
+        if f" {p} " in plain:
+            always = True
+            plain = plain.replace(f" {p} ", " ")
+    if not always and " ask " not in plain:  # "ask me every time" is the opposite of always
+        plain, once = plain.replace(" not always ", " "), " not always " in plain
+        always = not once and any(f" {p} " in plain for p in ("always", "every time", "for the rest"))
     said_yes_phrase = False
     for p in YES_PHRASES:
         if f" {p} " in plain:
@@ -65,6 +75,8 @@ def classify_approval(text: str) -> str | None:
     words = plain.split()
     if any(f" {p} " in f" {' '.join(words)} " for p in NO_PHRASES) or any(w in NO_WORDS for w in words):
         return "deny"
+    if always:
+        return "always"
     if said_yes_phrase or any(w in YES_WORDS for w in words):
         return "allow"
     if words and any(w in SHORT_YES_WORDS for w in words) and all(w in SHORT_YES_WORDS | _FILLER for w in words):
@@ -86,7 +98,8 @@ ECHO_LEARN_FRAMES = 15  # frames of our own voice before trusting the echo estim
 ECHO_MARGIN = 2.0  # talking over the agent must be this many times louder than its echo
 BARGE_IN_FRAMES = 6  # loud frames in a row (30 ms each) that count as talking over the agent
 ECHO_HOLD_S = 0.6  # after we stop talking, the room (and the output buffer) still carries our voice
-
+MIC_SILENT_S = 3.0  # no frames for this long means the microphone is gone
+MIC_RETRY_S = 5.0
 
 GOODBYES = ["Talk soon.", "Okay, I'm here if you need me.", "Catch you later."]
 ACKS = ["Yeah?", "I'm here.", "What's up?", "Go ahead."]
@@ -112,7 +125,9 @@ class Engine:
         self._turn_thread: threading.Thread | None = None
         self._turn_agent: Agent | None = None
         self._last_activity = time.monotonic()
-        self._pending_text: list[str] = []
+        self._queue: list[tuple[str, str]] = []  # (agent, message) said while an agent was still working
+        self._mic_retry_at = 0.0
+        self._mic_missing = False  # already reported
         self._approvals: list[dict[str, Any]] = []  # queued approval requests, first is current
         self._always: dict[str, set[str]] = {}  # agent -> tools the user said "always" to this call
         self._level_t = 0.0
@@ -161,6 +176,9 @@ class Engine:
     @property
     def stt(self) -> STT:
         if self._stt is None:
+            if self.cfg["stt"]["backend"] == "faster-whisper":
+                self.bus.emit("log", message=f"Loading speech recognition ({self.cfg['stt']['model']}). "
+                                             "The very first time, it is downloaded.")
             self._stt = build_stt(self.cfg)
             self._stt.hint = self.stt_hint()
         return self._stt
@@ -192,6 +210,7 @@ class Engine:
             self.speaker.play_audio(chime(kind), 24000)
 
     def snapshot(self) -> dict[str, Any]:
+        checks = {n: a.check() for n, a in self.agents.items()}
         return {
             "state": self.state,
             "active": self.active,
@@ -205,14 +224,15 @@ class Engine:
                     "wake_words": a.wake_words,
                     "voice": self.voice_for(n),
                     "session": self.sessions.info(n),
-                    "available": a.check()[0],
-                    "detail": a.check()[1],
+                    "available": checks[n][0],
+                    "detail": checks[n][1],
                 }
                 for n, a in self.agents.items()
             ],
             "voices": dict(getattr(self.tts, "voices", {}) or {}),
             "approval": self.pending_approval(),
             "tts": self.tts.name,
+            "mic": self.mic is not None,
         }
 
     # --------------------------------------------------------------- commands
@@ -220,12 +240,25 @@ class Engine:
         """Thread-safe: queue a command for the engine loop."""
         self._commands.put(cmd)
 
+    def _run_commands(self) -> None:
+        while True:
+            try:
+                cmd = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                self._handle_command(cmd)
+            except Exception as e:  # one odd command, or a full disk, must not end the daemon
+                self.bus.emit("error", message=f"Could not do '{cmd.get('cmd')}': {e}")
+
     def _handle_command(self, cmd: dict[str, Any]) -> None:
         c = cmd.get("cmd")
         agent = cmd.get("agent") or self.selected
         if c == "talk":  # push-to-talk / manual wake
             if agent in self.agents:
                 self.selected = agent
+                if self.speaker.busy and not self._approvals:
+                    self._hush()  # they want to talk, so stop talking
                 self._start_conversation(agent, greet=False)
         elif c == "text":
             text = (cmd.get("text") or "").strip()
@@ -234,12 +267,14 @@ class Engine:
                 # of queueing behind an agent that is blocked waiting for the answer.
                 self._typed_approval_answer(text)
             elif text and agent in self.agents:
-                self.selected = agent
+                if self._turn_agent is None:
+                    self._hush()  # a new question: don't finish reading out the last answer
                 self._start_conversation(agent, greet=False, chime_=False)
                 self._submit(text)
         elif c == "stop":
             self._hush()
             if cmd.get("cancel") and self._turn_agent:
+                self._forget_queued()
                 self._turn_agent.cancel()
         elif c == "hangup":
             turn = self._turn_agent
@@ -250,6 +285,8 @@ class Engine:
             self._end_conversation(say_bye=False)
         elif c == "mute":
             self.muted = bool(cmd.get("value", not self.muted))
+            if self.segmenter.in_speech:
+                self.bus.emit("user_quiet", transcribing=False)
             self.segmenter.reset()
             self.bus.emit("state", state=self.state, agent=self.active, selected=self.selected, muted=self.muted)
         elif c == "select":
@@ -290,9 +327,9 @@ class Engine:
         elif c == "say":
             self.speaker.say(cmd.get("text", ""), cmd.get("voice") or self.voice_for(agent))
         elif c == "turn_done":
-            if not (self._turn_thread and self._turn_thread.is_alive() and self._turn_agent
-                    and self._turn_agent.name == agent):
+            if self._turn_agent is None or self._turn_agent.name != agent:
                 self._drop_approvals(agent)
+            self._send_queued()
         elif c == "snapshot":
             self.bus.emit("snapshot", **self.snapshot())
         elif c == "audio":
@@ -312,7 +349,8 @@ class Engine:
             return
         if audio.size == 0:
             return
-        if self.active is None and not self._approvals and agent in self.agents:
+        if not self._approvals and agent in self.agents and (
+                self.active is None or (cmd.get("agent") and agent != self.active)):
             self._start_conversation(agent, greet=False, chime_=False)
         self._last_activity = time.monotonic()
         try:
@@ -328,6 +366,10 @@ class Engine:
             self.bus.emit("approval_result", id=req.get("id"), decision="allow", auto=True)
             self.bus.emit("activity", agent=agent, text=f"{req.get('summary')} (auto-approved)")
             return
+        try:
+            req["expires"] = time.time() + float(req.get("timeout") or 90)
+        except (TypeError, ValueError):
+            req["expires"] = time.time() + 90
         self._approvals.append(req)
         if len(self._approvals) == 1:
             self._ask_current_approval()
@@ -341,7 +383,8 @@ class Engine:
         question = f"{label} wants to {as_request(summary)}. Yes or no?"
         self._approval_said = question
         self.bus.emit("approval", id=req.get("id"), agent=agent, label=label, tool=req.get("tool"),
-                      summary=summary, detail=req.get("detail", ""), once=bool(req.get("once")))
+                      summary=summary, detail=req.get("detail", ""), once=bool(req.get("once")),
+                      expires=req.get("expires"))
         if self.active is None and agent in self.agents:
             self._start_conversation(agent, greet=False)
         self.speaker.say(question, self.voice_for(agent))
@@ -404,7 +447,7 @@ class Engine:
         label = self.agents[req["agent"]].label if req.get("agent") in self.agents else req.get("agent")
         return {"id": req.get("id"), "agent": req.get("agent"), "label": label, "tool": req.get("tool"),
                 "summary": str(req.get("summary") or f"use {req.get('tool')}"), "detail": req.get("detail", ""),
-                "once": bool(req.get("once"))}
+                "once": bool(req.get("once")), "expires": req.get("expires")}
 
     def _approval_resolve(self, rid: str | None, decision: str, message: str | None = None) -> None:
         if not self._approvals:
@@ -436,6 +479,9 @@ class Engine:
     # ---------------------------------------------------------- conversation
     def _start_conversation(self, agent: str, greet: bool = True, chime_: bool = True) -> None:
         switching = self.active is not None and self.active != agent
+        opening = self.active != agent
+        if switching and not self._approvals:
+            self._hush()  # one voice at a time: the agent we leave stops talking
         self.active = agent
         self.selected = agent
         self.speaker.voice = self.voice_for(agent)
@@ -444,41 +490,68 @@ class Engine:
             self._chime("wake")
         if greet:
             self.speaker.say(pick(ACKS) if not switching else f"{self.agents[agent].label} here.")
-        self.bus.emit("wake", agent=agent, label=self.agents[agent].label)
-        self._set_state("listening")
+        if opening:
+            self.bus.emit("wake", agent=agent, label=self.agents[agent].label)
+        if self._turn_agent is None:
+            self._set_state("listening")
 
     def _end_conversation(self, say_bye: bool = True) -> None:
         if self.active is None:
             return
+        self._forget_queued()
+        self._hush()  # hanging up means silence, also when it was in the middle of a long answer
         if say_bye:
             self.speaker.say(pick(GOODBYES))
         self.bus.emit("sleep", agent=self.active)
-        self._always.pop(self.active, None)
+        self._always.clear()  # "always" lasts for this call, for every agent that was in it
         self.active = None
         self._chime("sleep")
         self._set_state("idle")
 
     def _submit(self, text: str) -> None:
-        if self._turn_thread and self._turn_thread.is_alive():
-            # The agent is still working; send this right after.
-            self._pending_text.append(text)
-            self.bus.emit("transcript", role="user", agent=self.active, text=text, queued=True)
+        name = self.active or self.selected
+        if self._turn_agent is not None:
+            # An agent is still working; this goes to the one it was said to, right after.
+            self._queue.append((name, text))
+            self.bus.emit("transcript", role="user", agent=name, text=text, queued=True)
             return
-        agent = self.agents[self.active or self.selected]
-        self.bus.emit("transcript", role="user", agent=agent.name, text=text)
+        self.bus.emit("transcript", role="user", agent=name, text=text)
+        self._begin_turn(self.agents[name], text)
+
+    def _begin_turn(self, agent: Agent, text: str) -> None:
+        self._turn_agent = agent
+        self._turn_seq += 1
         self._set_state("thinking")
-        self._turn_thread = threading.Thread(target=self._run_turn, args=(agent, text), daemon=True, name="agent-turn")
+        self._turn_thread = threading.Thread(target=self._run_turn, args=(agent, text, self._turn_seq), daemon=True,
+                                             name="agent-turn")
         self._turn_thread.start()
+
+    def _forget_queued(self) -> None:
+        """Stopping and hanging up also cover what was still waiting to be sent."""
+        for name in dict.fromkeys(agent for agent, _ in self._queue):
+            self.bus.emit("dequeued", agent=name, count=sum(a == name for a, _ in self._queue), dropped=True)
+        self._queue.clear()
+
+    def _send_queued(self) -> None:
+        """Send what was said while the last turn ran: everything for the first agent in line, in one go."""
+        if self._turn_agent is not None or not self._queue:
+            return
+        name = self._queue[0][0]
+        texts = [text for agent, text in self._queue if agent == name]
+        self._queue = [(agent, text) for agent, text in self._queue if agent != name]
+        self.bus.emit("dequeued", agent=name, count=len(texts))
+        self._begin_turn(self.agents[name], "\n".join(texts))
 
     def _hush(self) -> None:
         """Stop talking now, and drop the rest of the reply that is still streaming in."""
         self._hushed_turn = self._turn_seq
         self.speaker.stop()
 
-    def _run_turn(self, agent: Agent, text: str) -> None:
-        self._turn_agent = agent
-        self._turn_seq += 1
-        turn = self._turn_seq
+    def _run_turn(self, agent: Agent, text: str, turn: int | None = None) -> None:
+        if turn is None:
+            self._turn_agent = agent
+            self._turn_seq += 1
+            turn = self._turn_seq
 
         def hushed() -> bool:
             return self._hushed_turn == turn
@@ -508,6 +581,9 @@ class Engine:
                 self.speaker.flush(voice)
             self.bus.emit("transcript", role="agent", agent=agent.name, text=reply,
                           seconds=round(time.monotonic() - started, 1), session=agent.session_id)
+        except TurnCancelled:
+            self.bus.emit("cancelled", agent=agent.name)
+            self.bus.emit("log", message=f"Stopped {agent.label}.")
         except AgentError as e:
             got_text.set()
             self.bus.emit("error", agent=agent.name, message=str(e))
@@ -519,14 +595,10 @@ class Engine:
             self.bus.emit("error", agent=agent.name, message=f"{type(e).__name__}: {e}")
         finally:
             got_text.set()
-            self._turn_agent = None
-            self.command({"cmd": "turn_done", "agent": agent.name})
             self._last_activity = time.monotonic()
+            self._turn_agent = None
+            self.command({"cmd": "turn_done", "agent": agent.name})  # also sends what was queued meanwhile
             self.bus.emit("snapshot", **self.snapshot())
-            if self._pending_text:
-                queued = " ".join(self._pending_text)
-                self._pending_text.clear()
-                self.command({"cmd": "text", "agent": agent.name, "text": queued})
 
     def _on_utterance(self, audio: np.ndarray) -> None:
         sr = self.cfg["audio"]["sample_rate"]
@@ -563,7 +635,7 @@ class Engine:
             return
         self._last_activity = time.monotonic()
         # "Hey Codex" mid-conversation switches agents.
-        m = match_wake(text, self.wake_words, w.get("greetings"))
+        m = match_wake(text, self.wake_words, w.get("greetings"), in_call=True)
         if m and m.agent != self.active:
             self._start_conversation(m.agent, greet=not m.remainder)
             if m.remainder:
@@ -579,8 +651,12 @@ class Engine:
 
     # ------------------------------------------------------------------ loop
     def _tick_state(self) -> None:
-        thinking = bool(self._turn_thread and self._turn_thread.is_alive())
-        speaking = self.speaker.busy
+        thinking = self._turn_agent is not None
+        # An agent often talks while it still works ("Let me check that"). What you hear counts, also
+        # in the short gap between two sentences.
+        speaking = self.speaker.audible or (self.speaker.busy and (self.state == "speaking" or not thinking))
+        if self.muted:
+            self._last_activity = time.monotonic()  # you can't answer, so the call doesn't run out
         if self._approvals:
             self._set_state("approval")
             self._last_activity = time.monotonic()
@@ -589,11 +665,11 @@ class Engine:
             if not speaking and self.state != "idle":
                 self._set_state("idle")
             return
-        if thinking:
-            self._set_state("thinking")
-            self._last_activity = time.monotonic()
-        elif speaking:
+        if speaking:
             self._set_state("speaking")
+            self._last_activity = time.monotonic()
+        elif thinking:
+            self._set_state("thinking")
             self._last_activity = time.monotonic()
         else:
             self._set_state("listening")
@@ -601,12 +677,51 @@ class Engine:
             if timeout > 0 and time.monotonic() - self._last_activity > timeout and not self.segmenter.in_speech:
                 self._end_conversation(say_bye=False)
 
+    def _open_mic(self) -> None:
+        """Start the microphone, or say what is wrong and try again later. Typing works without one."""
+        a = self.cfg["audio"]
+        mic = Microphone(a["sample_rate"], a["frame_ms"], a.get("input_device"))
+        try:
+            if self._mic_missing and not rescan_devices():
+                self._mic_retry_at = time.monotonic() + 1.0
+                return
+            mic.start()
+        except Exception as e:
+            mic.stop()
+            self._mic_retry_at = time.monotonic() + MIC_RETRY_S
+            if not self._mic_missing:
+                self._mic_missing = True
+                self.bus.emit("error", message=f"No microphone: {' '.join(str(e).split())}. You can still type. "
+                                               "I'll use it as soon as it is there.")
+            return
+        self.mic = mic
+        if self._mic_missing:
+            self._mic_missing = False
+            self.bus.emit("log", message="The microphone is back.")
+        self.bus.emit("snapshot", **self.snapshot())
+
+    def _lose_mic(self) -> None:
+        mic, self.mic = self.mic, None
+        if mic:
+            mic.stop()
+        self.segmenter.reset()
+        self._mic_missing = True
+        self._mic_retry_at = time.monotonic() + 1.0
+        self.bus.emit("error", message="The microphone stopped working. You can still type. "
+                                       "I'll use it again as soon as it is back.")
+        self.bus.emit("snapshot", **self.snapshot())
+
+    def _emit_level(self, level: float) -> None:
+        now = time.monotonic()
+        if now - self._level_t > 0.1:
+            self._level_t = now
+            self.bus.emit("level", value=round(level, 4), noise=round(self.segmenter.noise, 4),
+                          voice=round(float(getattr(self.player, "level", 0.0)), 4))
+
     def run(self) -> None:
         self.bus.emit("log", message=f"HeyAgent ready. Agents: {', '.join(self.agents)}. TTS: {self.tts.name}.")
         if self.audio_enabled:
-            a = self.cfg["audio"]
-            self.mic = Microphone(a["sample_rate"], a["frame_ms"], a.get("input_device"))
-            self.mic.start()
+            self._open_mic()
         self.bus.emit("snapshot", **self.snapshot())
         self._set_state("idle")
         self.bus.emit("state", state=self.state, agent=None, selected=self.selected, muted=self.muted)
@@ -615,25 +730,26 @@ class Engine:
         last_unload_check = time.monotonic()
         try:
             while not self._stop.is_set():
-                while True:
-                    try:
-                        self._handle_command(self._commands.get_nowait())
-                    except queue.Empty:
-                        break
+                self._run_commands()
                 frame = self.mic.read(0.1) if self.mic else None
+                now = time.monotonic()
                 if frame is None:
                     if not self.mic:
                         time.sleep(0.05)
+                        if self.audio_enabled and now > self._mic_retry_at:
+                            self._open_mic()
+                    elif getattr(self.mic, "silent_for", lambda: 0.0)() > MIC_SILENT_S:
+                        self._lose_mic()
+                    if self.speaker.audible:
+                        self._emit_level(0.0)
                     self._tick_state()
                     continue
-                now = time.monotonic()
-                if now - self._level_t > 0.1:
-                    self._level_t = now
-                    self.bus.emit("level", value=round(float(rms(frame)), 4), noise=round(self.segmenter.noise, 4))
+                level = float(rms(frame))
+                self._emit_level(level)
                 if self.muted:
+                    self._tick_state()
                     continue
                 speaking = self.speaker.busy
-                level = rms(frame)
                 if speaking:
                     self._spoke_at = now
                     # Learn how loud our own voice comes back through the mic: quick to follow it,
@@ -677,12 +793,16 @@ class Engine:
                         self.bus.emit("barge_in", agent=self.active)
                     # Also while idle, so the bubble and TUI can show that the mic hears you.
                     self.bus.emit("user_speaking", agent=self.active)
-                elif ev and ev.kind == "end" and ev.audio is not None:
-                    if self.active is not None or self.cfg["wake"]["engine"] == "whisper":
+                elif ev and ev.kind == "end":
+                    listen = ev.audio is not None and (
+                        self.active is not None or bool(self._approvals) or self.cfg["wake"]["engine"] == "whisper")
+                    self.bus.emit("user_quiet", transcribing=listen)
+                    if listen:
                         try:
                             self._on_utterance(ev.audio)
                         except Exception as e:
                             self.bus.emit("error", message=f"Speech recognition failed: {e}")
+                        self.bus.emit("user_quiet", transcribing=False)
                 self._tick_state()
                 if now - last_unload_check > 30:
                     last_unload_check = now
@@ -691,6 +811,9 @@ class Engine:
                             if s:
                                 s.maybe_unload()
         finally:
+            turn = self._turn_agent
+            if turn is not None:
+                turn.cancel()  # nobody is left to read its answer or approve what it wants to do
             if self.mic:
                 self.mic.stop()
             self.speaker.stop()

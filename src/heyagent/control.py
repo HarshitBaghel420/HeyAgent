@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import secrets
 import socket
 import socketserver
@@ -17,44 +18,73 @@ from heyagent import paths
 from heyagent.events import EventBus
 
 
+HISTORY = 80  # past events a client gets when it connects
+MAX_BACKLOG = 2000  # unread events before a client that stopped reading is dropped
+LEVEL_BACKLOG = 20  # loudness readings are only worth sending to a client that keeps up
+
+
 class _Handler(socketserver.StreamRequestHandler):
     server: "ControlServer"
 
     def handle(self) -> None:
         srv = self.server
-        lock = threading.Lock()
 
         def send(obj: dict[str, Any]) -> None:
-            data = (json.dumps(obj, default=str) + "\n").encode()
-            with lock:
-                self.wfile.write(data)
-                self.wfile.flush()
+            self.wfile.write((json.dumps(obj, default=str) + "\n").encode())
+            self.wfile.flush()
 
         try:
             first = json.loads(self.rfile.readline().decode() or "{}")
-        except json.JSONDecodeError:
+        except ValueError:
             return
-        if first.get("token") != srv.token:
+        if not isinstance(first, dict) or first.get("token") != srv.token:
             send({"type": "error", "message": "bad token"})
             return
         from heyagent import __version__
 
-        send({"type": "hello", "pid": os.getpid(), "version": __version__, **srv.snapshot()})
-        for ev in list(srv.bus.history)[-80:]:
-            send({**ev, "replay": True})
+        # Events are written by a thread of their own. They are emitted from the voice loop, so
+        # writing here directly meant one window that stopped reading (a terminal frozen by selecting
+        # text, a suspended TUI) filled its socket and then blocked the microphone for everybody.
+        outbox: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=MAX_BACKLOG)
+        order = threading.Lock()
 
-        def forward(ev: dict[str, Any]) -> None:
+        def hang_up() -> None:
             try:
-                send(ev)
+                self.connection.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
 
-        unsubscribe = srv.bus.subscribe(forward)
+        def forward(ev: dict[str, Any]) -> None:
+            if ev.get("type") == "level" and outbox.qsize() > LEVEL_BACKLOG:
+                return
+            with order:
+                try:
+                    outbox.put_nowait(ev)
+                except queue.Full:
+                    hang_up()
+
+        def write() -> None:
+            while True:
+                ev = outbox.get()
+                if ev is None:
+                    return
+                try:
+                    send(ev)
+                except (OSError, ValueError):
+                    hang_up()
+                    return
+
+        outbox.put({"type": "hello", "pid": os.getpid(), "version": __version__, **srv.snapshot()})
+        with order:  # live events wait until the history is queued ahead of them
+            unsubscribe, past = srv.bus.subscribe_with_history(forward, HISTORY)
+            for ev in past:
+                outbox.put_nowait({**ev, "replay": True})
+        threading.Thread(target=write, daemon=True, name="control-write").start()
         try:
             for line in self.rfile:
                 try:
                     cmd = json.loads(line.decode())
-                except json.JSONDecodeError:
+                except ValueError:
                     continue
                 if isinstance(cmd, dict):
                     srv.on_command(cmd)
@@ -62,11 +92,17 @@ class _Handler(socketserver.StreamRequestHandler):
             pass
         finally:
             unsubscribe()
+            try:
+                outbox.put_nowait(None)
+            except queue.Full:
+                pass  # the writer is stuck on a dead socket and ends when it closes
 
 
 class ControlServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows this option means something else: a second daemon could bind the very same port and
+    # clients would reach either one at random.
+    allow_reuse_address = os.name != "nt"
 
     def handle_error(self, request, client_address) -> None:  # noqa: ANN001
         # Clients (like `heyagent status`) hang up abruptly; that's not an error worth logging.
@@ -86,31 +122,48 @@ class ControlServer(socketserver.ThreadingTCPServer):
 
     def start(self) -> None:
         threading.Thread(target=self.serve_forever, daemon=True, name="control").start()
-        paths.control_path().write_text(
-            json.dumps({"port": self.port, "token": self.token, "pid": os.getpid()}), encoding="utf-8"
-        )
+        f = paths.control_path()
+        f.touch(mode=0o600, exist_ok=True)
+        if os.name != "nt":
+            f.chmod(0o600)  # whoever has the token can type to your agents; keep it from other users
+        f.write_text(json.dumps({"port": self.port, "token": self.token, "pid": os.getpid()}), encoding="utf-8")
 
     def close(self) -> None:
         try:
             info = json.loads(paths.control_path().read_text(encoding="utf-8"))
             if info.get("pid") == os.getpid():
                 paths.control_path().unlink(missing_ok=True)
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError, AttributeError):
             pass
         self.shutdown()
         self.server_close()
 
 
+HELLO_TIMEOUT = 5.0  # a busy daemon can take a moment to answer
+
+
 class ControlClient:
     def __init__(self, timeout: float = 2.0) -> None:
         info = json.loads(paths.control_path().read_text(encoding="utf-8"))
-        self.sock = socket.create_connection(("127.0.0.1", int(info["port"])), timeout=timeout)
-        self.sock.settimeout(None)
-        self.file = self.sock.makefile("rwb")
-        self.send({"token": info["token"]})
-        self.hello = json.loads(self.file.readline().decode() or "{}")
-        if self.hello.get("type") != "hello":
-            raise ConnectionError(self.hello.get("message", "daemon refused the connection"))
+        try:
+            port, token = int(info["port"]), info["token"]
+        except (KeyError, TypeError) as e:
+            raise ConnectionError("control.json is damaged") from e
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+        try:
+            # Keep a time limit until the daemon has answered. After a crash the port in control.json
+            # can belong to some other program, which would never say hello and hang us here.
+            self.sock.settimeout(max(timeout, HELLO_TIMEOUT))
+            self.file = self.sock.makefile("rwb")
+            self.send({"token": token})
+            self.hello = json.loads(self.file.readline().decode() or "{}")
+            if not isinstance(self.hello, dict) or self.hello.get("type") != "hello":
+                message = self.hello.get("message") if isinstance(self.hello, dict) else None
+                raise ConnectionError(message or "daemon refused the connection")
+            self.sock.settimeout(None)
+        except BaseException:
+            self.close()
+            raise
 
     def send(self, obj: dict[str, Any]) -> None:
         self.file.write((json.dumps(obj) + "\n").encode())
@@ -119,9 +172,11 @@ class ControlClient:
     def events(self) -> Iterator[dict[str, Any]]:
         for line in self.file:
             try:
-                yield json.loads(line.decode())
-            except json.JSONDecodeError:
+                ev = json.loads(line.decode())
+            except ValueError:
                 continue
+            if isinstance(ev, dict):
+                yield ev
 
     def close(self) -> None:
         try:
@@ -133,7 +188,7 @@ class ControlClient:
 def daemon_running() -> bool:
     try:
         c = ControlClient(timeout=1.0)
-    except (OSError, ValueError, ConnectionError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return False
     c.close()
     return True

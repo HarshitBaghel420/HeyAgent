@@ -17,6 +17,17 @@ def _cfg(args):
     return config_mod.load(Path(args.config) if getattr(args, "config", None) else None)
 
 
+def _tolerant_output() -> None:
+    """Never fail on a character the terminal can't show. On Windows, output that is piped or sent to
+    a file uses an old code page, and one curly quote in a reply ended the command with a traceback."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def cmd_init(args) -> int:
     try:
         p = config_mod.write_template(force=args.force)
@@ -28,7 +39,14 @@ def cmd_init(args) -> int:
 
 
 def cmd_run(args) -> int:
+    from heyagent.control import daemon_running
     from heyagent.daemon import run_foreground
+
+    if daemon_running():
+        # Two of them would both listen to the microphone and answer.
+        print("HeyAgent is already running in the background. Stop it first with `heyagent stop`, "
+              "or open it with `heyagent tui`.")
+        return 1
 
     return run_foreground(args.config, quiet=args.quiet)
 
@@ -45,30 +63,27 @@ def cmd_start(args) -> int:
 
 
 def cmd_stop(args) -> int:
-    from heyagent.control import ControlClient, daemon_running
+    from heyagent.control import daemon_running
+    from heyagent.daemon import stop_daemon
 
     if not daemon_running():
         print("HeyAgent is not running.")
         return 0
-    c = ControlClient()
-    c.send({"cmd": "shutdown"})
-    c.close()
-    for _ in range(50):
-        if not daemon_running():
-            print("Stopped.")
-            return 0
-        time.sleep(0.1)
-    print("Asked HeyAgent to stop.")
-    return 0
+    if stop_daemon():
+        print("Stopped.")
+        return 0
+    print("HeyAgent did not stop. End its Python process in the task manager.")
+    return 1
 
 
 def cmd_status(args) -> int:
-    from heyagent.control import ControlClient, daemon_running
+    from heyagent.control import ControlClient
 
-    if not daemon_running():
+    try:
+        c = ControlClient()
+    except (OSError, ValueError):
         print("HeyAgent is not running. Start it with `heyagent start` or `heyagent tui`.")
         return 1
-    c = ControlClient()
     h = c.hello
     c.close()
     print(f"Running (pid {h.get('pid')}, version {h.get('version') or 'older than 0.2.1'}), "
@@ -103,6 +118,9 @@ def cmd_bubble(args) -> int:
         if running_version() is None:
             print("Starting HeyAgent in the background...")
         ensure_current(args.config)
+    if bubble.is_open():
+        print(bubble.ALREADY_OPEN)
+        return 0
     keys = cfg.get("bubble", {})
     hint = (f"{pretty(keys.get('next_agent_key', 'ctrl+alt+h'))} switches agent, "
             f"{pretty(keys.get('prev_agent_key', 'ctrl+alt+shift+h'))} goes back.")
@@ -111,7 +129,7 @@ def cmd_bubble(args) -> int:
         print(f"Bubble is up. {hint} Right-click it to close.")
         return 0
     print(f"Bubble is up. {hint} Right-click it to close, or press Ctrl+C here.")
-    return bubble.run(cfg)
+    return bubble.run(cfg, args.config)
 
 
 def cmd_ask(args) -> int:
@@ -169,9 +187,11 @@ def cmd_voices(args) -> int:
 
     cfg = _cfg(args)
     print("Natural Kokoro voices (local, free). Set one per agent with `voice = \"...\"`.\n")
-    used = {agent_voice(cfg, n, a): n for n, a in cfg["agents"].items()}
+    used: dict[str | None, list[str]] = {}
+    for n, a in cfg["agents"].items():
+        used.setdefault(agent_voice(cfg, n, a), []).append(n)
     for vid, desc in KOKORO_VOICES.items():
-        tag = f"  <- {used[vid]}" if vid in used else ""
+        tag = f"  <- {', '.join(used[vid])}" if vid in used else ""
         print(f"  {vid:<12} {desc}{tag}")
     if args.play:
         from heyagent.speech.audio import Player, Speaker
@@ -310,6 +330,7 @@ COMMANDS = {
 
 
 def main(argv: list[str] | None = None) -> int:
+    _tolerant_output()
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["issues"]:  # hand everything after `issues` to its own parser
         from heyagent.issues.cli import main as issues_main
@@ -324,10 +345,18 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("sessions reset/set needs an agent name")
     if args.command == "sessions" and args.action == "set" and not args.session_id:
         parser.error("sessions set needs a session id")
+    if args.config:
+        from pathlib import Path
+
+        path = Path(args.config).expanduser()
+        if not path.is_file():
+            print(f"Error: there is no config file at {path}", file=sys.stderr)
+            return 1
+        args.config = str(path)
     try:
         return COMMANDS[args.command](args) or 0
     except KeyboardInterrupt:
         return 130
-    except RuntimeError as e:
+    except (RuntimeError, ValueError) as e:  # ValueError: a setting with a value that isn't known
         print(f"Error: {e}", file=sys.stderr)
         return 1

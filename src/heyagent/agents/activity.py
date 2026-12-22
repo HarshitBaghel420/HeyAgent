@@ -23,7 +23,8 @@ def describe_tool(name: str, inp: dict[str, Any] | None) -> str:
     cmd = inp.get("command") or inp.get("cmd")
     if isinstance(cmd, list):
         cmd = " ".join(map(str, cmd))
-    if n in ("bash", "shell", "run_shell_command", "execute_command", "command_execution", "terminal") or (cmd and not path):
+    if n in ("bash", "shell", "run_shell_command", "execute_command", "command_execution", "terminal", "powershell", "pwsh",
+             "monitor") or (cmd and not path):
         return f"Running {_short(cmd, 70)}" if cmd else "Running a command"
     if n in ("edit", "multiedit", "replace", "str_replace", "apply_patch", "patch", "file_change", "notebookedit"):
         return f"Editing {_file(path)}" if path else "Editing files"

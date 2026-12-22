@@ -16,23 +16,49 @@ class SessionStore:
         self.path = path or paths.sessions_path()
         self._lock = threading.Lock()
         self._data: dict[str, dict[str, Any]] = {}
-        if self.path.exists():
-            try:
-                self._data = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                self._data = {}
+        self._stamp: tuple[int, int] | None = None  # the file as we last saw it
+        with self._lock:
+            self._refresh()
+
+    def _file_stamp(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def _refresh(self) -> None:
+        """Pick up changes made by another process.
+
+        `heyagent sessions reset claude` runs next to the daemon. The daemon used to keep its own copy
+        from startup, so the reset did nothing and was then written over by the next turn.
+        """
+        stamp = self._file_stamp()
+        if stamp == self._stamp:
+            return
+        self._stamp = stamp
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8")) if stamp else {}
+        except (OSError, ValueError):
+            data = {}
+        self._data = {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
     def get(self, agent: str) -> str | None:
-        return self._data.get(agent, {}).get("session_id")
+        return self.info(agent).get("session_id")
 
     def info(self, agent: str) -> dict[str, Any]:
-        return dict(self._data.get(agent, {}))
+        with self._lock:
+            self._refresh()
+            return dict(self._data.get(agent, {}))
 
     def all(self) -> dict[str, dict[str, Any]]:
-        return {k: dict(v) for k, v in self._data.items()}
+        with self._lock:
+            self._refresh()
+            return {k: dict(v) for k, v in self._data.items()}
 
     def set(self, agent: str, session_id: str | None, **extra: Any) -> None:
         with self._lock:
+            self._refresh()
             entry = self._data.setdefault(agent, {})
             if session_id != entry.get("session_id"):
                 entry["turns"] = 0
@@ -43,6 +69,7 @@ class SessionStore:
 
     def bump(self, agent: str) -> None:
         with self._lock:
+            self._refresh()
             entry = self._data.setdefault(agent, {})
             entry["turns"] = int(entry.get("turns", 0)) + 1
             entry["updated"] = time.time()
@@ -50,6 +77,7 @@ class SessionStore:
 
     def reset(self, agent: str) -> None:
         with self._lock:
+            self._refresh()
             self._data.pop(agent, None)
             self._save()
 
@@ -58,3 +86,4 @@ class SessionStore:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
         tmp.replace(self.path)
+        self._stamp = self._file_stamp()

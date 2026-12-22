@@ -20,7 +20,10 @@ def decode(data_b64: str, sample_rate: int = 16000) -> np.ndarray:
     if not raw or len(raw) > MAX_BYTES:
         raise ValueError("audio is empty or too large")
     if raw[:4] == b"RIFF":
-        return _wav(raw, sample_rate)
+        try:
+            return _wav(raw, sample_rate)
+        except (wave.Error, EOFError) as e:
+            raise ValueError(f"could not read the phone's audio: {e}") from e
     try:
         from faster_whisper import decode_audio  # bundles PyAV, which reads m4a/aac/webm/3gp
     except ImportError:
@@ -28,7 +31,10 @@ def decode(data_b64: str, sample_rate: int = 16000) -> np.ndarray:
             import av  # noqa: F401
         except ImportError:
             raise ValueError("Phone audio needs faster-whisper or PyAV: pip install 'hey-agent[local]'") from None
-        return _av(raw, sample_rate)
+        try:
+            return _av(raw, sample_rate)
+        except Exception as e:
+            raise ValueError(f"could not decode the phone's audio: {e}") from e
     try:
         return np.asarray(decode_audio(io.BytesIO(raw), sampling_rate=sample_rate), dtype=np.float32)
     except Exception as e:  # PyAV raises its own error types

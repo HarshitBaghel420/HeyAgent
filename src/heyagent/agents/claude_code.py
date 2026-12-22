@@ -3,19 +3,27 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 from heyagent import computer, paths
-
 from heyagent.agents.activity import describe_tool
 from heyagent.agents.base import CliAgent
+
+
+HOOK_ARGS_SINCE = (2, 1, 139)  # first Claude Code that starts a hook program without a shell
+
+
+def _version(text: Any) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", str(text or ""))[:3])
 
 
 class ClaudeCodeAgent(CliAgent):
     type_name = "claude-code"
     default_command = "claude"
+    _warned_old = False
 
     @property
     def computer_use(self) -> bool:
@@ -61,13 +69,16 @@ class ClaudeCodeAgent(CliAgent):
         """A settings file that adds HeyAgent's voice-approval hook (merged with your own settings)."""
         from heyagent.approve import HOOK_MATCHER
 
-        python = Path(sys.executable).as_posix()
+        # "args" makes Claude Code start Python itself. As one shell command it failed on Windows
+        # without Git Bash: hooks run in PowerShell there, where `"python.exe" -m ...` is a syntax error,
+        # and every command was then refused without a question.
         settings = {
             "hooks": {
                 "PreToolUse": [
                     {
                         "matcher": HOOK_MATCHER,
-                        "hooks": [{"type": "command", "command": f'"{python}" -m heyagent.approve', "timeout": 300}],
+                        "hooks": [{"type": "command", "command": Path(sys.executable).as_posix(),
+                                   "args": ["-m", "heyagent.approve"], "timeout": 300}],
                     }
                 ]
             }
@@ -82,6 +93,11 @@ class ClaudeCodeAgent(CliAgent):
         kind = obj.get("type")
         if obj.get("session_id"):
             state["session_id"] = obj["session_id"]
+        if kind == "system" and obj.get("subtype") == "init" and not self._warned_old:
+            version = _version(obj.get("claude_code_version"))
+            if version and version < HOOK_ARGS_SINCE and self.cfg.get("approvals", "voice") == "voice":
+                self._warned_old = True
+                state["activity"]("Claude Code is too old to ask for approvals. Update it with: claude update")
         if kind == "assistant":
             content = (obj.get("message") or {}).get("content") or []
             for b in content:
@@ -92,8 +108,10 @@ class ClaudeCodeAgent(CliAgent):
             return text or None
         if kind == "result":
             if obj.get("is_error"):
-                state["error"] = obj.get("result") or obj.get("subtype") or "error"
+                problems = obj.get("errors") if isinstance(obj.get("errors"), list) else []
+                state["error"] = (obj.get("result") or "; ".join(str(p) for p in problems)
+                                  or obj.get("subtype") or "error")
             # The final result repeats the last assistant text; keep it only if nothing streamed.
-            if not state["spoken"] and isinstance(obj.get("result"), str):
+            elif not state["spoken"] and isinstance(obj.get("result"), str):
                 state["final"] = obj["result"]
         return None
