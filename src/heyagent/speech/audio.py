@@ -41,8 +41,10 @@ class Microphone:
         self.device = _device(device)
         self.q: queue.Queue[np.ndarray] = queue.Queue(maxsize=2000)
         self._stream = None
+        self._heard_at = 0.0
 
     def _callback(self, indata, frames, time_info, status) -> None:  # noqa: ANN001
+        self._heard_at = time.monotonic()
         try:
             self.q.put_nowait(indata[:, 0].copy())
         except queue.Full:
@@ -59,6 +61,12 @@ class Microphone:
             callback=self._callback,
         )
         self._stream.start()
+        self._heard_at = time.monotonic()
+
+    def silent_for(self) -> float:
+        """Seconds since the last frame. A working microphone sends one every 30 ms, even in a silent
+        room, so a few seconds without any means it was unplugged or its driver gave up."""
+        return time.monotonic() - self._heard_at if self._stream is not None else 0.0
 
     def read(self, timeout: float = 0.1) -> np.ndarray | None:
         try:
@@ -74,10 +82,30 @@ class Microphone:
                 break
 
     def stop(self) -> None:
-        if self._stream is not None:
-            self._stream.stop()
-            self._stream.close()
-            self._stream = None
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            try:
+                stream.stop()
+                stream.close()
+            except Exception:  # an unplugged device can't be closed politely
+                pass
+
+
+_playback = threading.Lock()  # held while a sound plays
+
+
+def rescan_devices() -> bool:
+    """Make PortAudio look at the devices again: it only lists what was plugged in when it started.
+    Any open stream dies, so this does nothing (and returns False) while a sound is playing."""
+    if not _playback.acquire(blocking=False):
+        return False
+    try:
+        sd = _sd()
+        sd._terminate()
+        sd._initialize()
+        return True
+    finally:
+        _playback.release()
 
 
 class Player:
@@ -87,21 +115,30 @@ class Player:
         self.device = _device(device)
         self._stop = threading.Event()
         self.playing = threading.Event()
+        self.level = 0.0  # loudness of what is playing now (RMS), for the animations
+
+    def arm(self) -> None:
+        """Forget an earlier stop(). Separate from play(), because clearing it there lost a stop()
+        that came just before the first block: the agent then talked on after being interrupted."""
+        self._stop.clear()
 
     def play(self, audio: np.ndarray, sample_rate: int) -> bool:
         """Blocking. Returns False if interrupted."""
         sd = _sd()
-        self._stop.clear()
         self.playing.set()
         block = max(256, sample_rate // 20)
         try:
-            with sd.OutputStream(samplerate=sample_rate, channels=1, dtype="float32", device=self.device) as out:
+            with _playback, sd.OutputStream(samplerate=sample_rate, channels=1, dtype="float32", device=self.device) as out:
                 for i in range(0, len(audio), block):
                     if self._stop.is_set():
+                        out.abort()  # drop what is still in the buffer instead of playing it out
                         return False
-                    out.write(np.ascontiguousarray(audio[i : i + block], dtype=np.float32).reshape(-1, 1))
+                    part = np.ascontiguousarray(audio[i : i + block], dtype=np.float32)
+                    self.level = float(np.sqrt(np.mean(part * part)))
+                    out.write(part.reshape(-1, 1))
             return True
         finally:
+            self.level = 0.0
             self.playing.clear()
 
     def stop(self) -> None:
@@ -124,46 +161,76 @@ _SENTENCE_END = re.compile(r"(?<=[.!?;:])\s+|\n+")
 _MARKDOWN = re.compile(r"(\*\*|__|`{1,3}|^#+\s*|^\s*[-*+]\s+|^\s*\d+\.\s+)", re.MULTILINE)
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _URL = re.compile(r"https?://\S+")
+_EMPHASIS = re.compile(r"(?<![\w*])([*_])(?=\S)([^*_\n]+?)(?<=\S)\1(?![\w*])")  # *word*, _word_
+CODE_ON_SCREEN = "I've put the code on screen."
 
 
 def speakable(text: str) -> str:
     """Strip markdown and other things that sound bad when read aloud."""
     text = _LINK.sub(r"\1", text)
     text = _URL.sub("a link", text)
-    text = re.sub(r"```.*?```", " I've put the code on screen. ", text, flags=re.DOTALL)
+    text = re.sub(r"```.*?```", f" {CODE_ON_SCREEN} ", text, flags=re.DOTALL)
     text = _MARKDOWN.sub("", text)
+    text = _EMPHASIS.sub(r"\2", text)
     return " ".join(text.split())
 
 
 class SentenceBuffer:
-    """Collects streamed text and releases whole sentences, so speech can start early."""
+    """Collects streamed text and releases whole sentences, so speech can start early.
+
+    Code blocks are left out: read aloud line by line they are noise, and the reply is on screen.
+    """
 
     def __init__(self, min_chars: int = 12) -> None:
         self.buf = ""
         self.min_chars = min_chars
+        self._in_code = False
+        self._mentioned_code = False
 
     def push(self, text: str) -> list[str]:
-        if self.buf and not self.buf.endswith((" ", "\n")) and text and not text[0].isspace():
-            # Whole messages (not deltas) arrive without separators.
-            if self.buf.rstrip()[-1:] in ".!?":
-                self.buf += " "
+        if self.buf and text and self.buf[-1] in ".!?" and not (text[0].isspace() or text[0].islower() or text[0].isdigit()):
+            # Whole messages (not deltas) arrive without separators. A lower-case letter or a digit
+            # continues the same word instead: "v1." + "2", "example." + "com".
+            self.buf += " "
         self.buf += text
         out: list[str] = []
-        parts = _SENTENCE_END.split(self.buf)
-        if len(parts) > 1:
-            done, self.buf = parts[:-1], parts[-1]
-            pending = ""
-            for p in done:
-                pending = f"{pending} {p}".strip() if pending else p.strip()
-                if len(pending) >= self.min_chars:
-                    out.append(pending)
-                    pending = ""
-            if pending:
-                self.buf = f"{pending} {self.buf}"
+        while "```" in self.buf:
+            before, self.buf = self.buf.split("```", 1)
+            if self._in_code:
+                self._in_code = False
+                continue
+            self._in_code = True
+            out += self._sentences(before + "\n")
+            if not self._mentioned_code:
+                self._mentioned_code = True
+                out.append(CODE_ON_SCREEN)
+        if self._in_code:
+            self.buf = self.buf[-2:]  # may be the start of the closing fence
+            return out
+        rest, self.buf = self.buf, ""
+        return out + self._sentences(rest, keep=True)
+
+    def _sentences(self, text: str, keep: bool = False) -> list[str]:
+        """Split into sentences. `keep` leaves an unfinished last one in the buffer."""
+        out: list[str] = []
+        parts = _SENTENCE_END.split(text)
+        done, rest = (parts[:-1], parts[-1]) if keep else (parts, "")
+        pending = ""
+        for p in done:
+            pending = f"{pending} {p}".strip() if pending else p.strip()
+            if len(pending) >= self.min_chars:
+                out.append(pending)
+                pending = ""
+        if keep:
+            self.buf = f"{pending} {rest}" if pending else rest
+        elif pending:
+            out.append(pending)
         return out
 
     def flush(self) -> list[str]:
-        rest, self.buf = self.buf.strip(), ""
+        rest = "" if self._in_code else self.buf.strip()
+        self.buf = ""
+        self._in_code = self._mentioned_code = False
         return [rest] if rest else []
 
 
@@ -175,9 +242,10 @@ class Speaker:
         self.player = player
         self.on_event = on_event or (lambda *a, **k: None)
         self._text_q: queue.Queue = queue.Queue()
-        self._audio_q: queue.Queue = queue.Queue(maxsize=3)
+        self._audio_q: queue.Queue = queue.Queue()
         self._gen = 0  # bumping this drops everything queued
-        self._pending = 0
+        self._pending = 0  # sentences and sounds of this generation that haven't finished playing
+        self._voicing = False
         self._lock = threading.Lock()
         self._sentences = SentenceBuffer()
         self.voice: str | None = None
@@ -189,6 +257,11 @@ class Speaker:
     def busy(self) -> bool:
         with self._lock:
             return self._pending > 0 or self.player.playing.is_set()
+
+    @property
+    def audible(self) -> bool:
+        """True while words come out: not for a chime, nor while a sentence is still being made."""
+        return self._voicing
 
     def feed(self, text: str, voice: str | None = None) -> None:
         for sentence in self._sentences.push(text):
@@ -217,6 +290,7 @@ class Speaker:
         """Barge-in: drop everything queued and cut the current sentence."""
         with self._lock:
             self._gen += 1
+            self._pending = 0  # a sentence still being synthesized no longer counts as talking
         self._sentences = SentenceBuffer()
         self.player.stop()
 
@@ -225,21 +299,24 @@ class Speaker:
         while self.busy and time.monotonic() < end:
             time.sleep(0.05)
 
-    def _done_one(self) -> None:
+    def _done_one(self, gen: int) -> None:
         with self._lock:
-            self._pending = max(0, self._pending - 1)
+            if gen == self._gen:
+                self._pending = max(0, self._pending - 1)
 
     def _synth_loop(self) -> None:
         while True:
             gen, text, voice = self._text_q.get()
+            # Stay a few sentences ahead of the voice, not more: they may never be needed.
+            while gen == self._gen and self._audio_q.qsize() >= 3:
+                time.sleep(0.02)
             if gen != self._gen:
-                self._done_one()
                 continue
             try:
                 audio, sr = self.tts.synth(text, voice)
             except Exception as e:  # keep the conversation alive even if one sentence fails
                 self._report("TTS failed", e)
-                self._done_one()
+                self._done_one(gen)
                 continue
             self._last_error = None
             self._audio_q.put((gen, audio, sr, text))
@@ -254,16 +331,21 @@ class Speaker:
     def _play_loop(self) -> None:
         while True:
             gen, audio, sr, text = self._audio_q.get()
+            with self._lock:
+                wanted = gen == self._gen and audio is not None and len(audio) > 0
+                if wanted and hasattr(self.player, "arm"):
+                    self.player.arm()  # under the lock, so a stop() from now on is not lost
             try:
-                if gen == self._gen and audio is not None and len(audio):
+                if wanted:
                     if text:
-                        self.on_event("speaking", text=text)
-                    # Short fade-in avoids clicks between sentences.
+                        self._voicing = True
+                        self.on_event("speaking", text=text, seconds=round(len(audio) / sr, 2))
                     self.player.play(audio, sr)
             except Exception as e:
                 self._report("Playback failed", e)
             finally:
-                self._done_one()
+                self._voicing = False
+                self._done_one(gen)
 
 
 def pick(options: list[str]) -> str:

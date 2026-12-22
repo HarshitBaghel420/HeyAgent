@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from heyagent import paths
+from heyagent.proc import NO_WINDOW
 
 API_URL = "https://api.github.com"
 SEARCH_PATH = "/search/issues"
@@ -241,7 +242,8 @@ def _search_gh(query: str, per_page: int) -> dict[str, Any]:
         "-f", f"q={query}", "-f", "sort=created", "-f", "order=desc", "-f", f"per_page={per_page}",
     ]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SECONDS * 2)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=TIMEOUT_SECONDS * 2, creationflags=NO_WINDOW)
     except FileNotFoundError as e:
         raise IssueFetchError("GITHUB_TOKEN is not set and the `gh` CLI isn't installed.") from e
     except subprocess.TimeoutExpired as e:

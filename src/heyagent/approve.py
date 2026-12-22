@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -20,13 +21,32 @@ from heyagent import computer
 from heyagent.agents.activity import describe_tool
 
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-SAFE_COMMAND_PREFIXES = (
-    "ls", "dir", "pwd", "cat ", "head ", "tail ", "echo ", "git status", "git diff", "git log",
-    "git show", "git branch", "which ", "where ", "type ", "wc ",
-)
-# Every tool Claude Code's print mode (-p) would otherwise refuse without asking anyone. WebSearch
-# was missing, so "search the web" was silently refused and the user had no way to say yes.
-HOOK_MATCHER = "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|mcp__.*"
+# Commands that only look, which Claude Code runs without asking. For these we stay silent; anything
+# that isn't clearly one of them is asked out loud, because print mode refuses it without a word.
+LOOKING = {"ls", "pwd", "cat", "head", "tail", "echo", "which", "wc"}
+LOOKING_POWERSHELL = {"get-childitem", "gci", "ls", "dir", "get-content", "gc", "cat", "type", "get-location", "gl",
+                      "pwd"}
+LOOKING_GIT = {"status", "diff", "log", "show"}
+_COMPOUND = re.compile(r"[;&|<>`\n\r]|\$\(")  # more than one plain command
+# Every tool Claude Code's print mode (-p) would otherwise refuse without asking anyone. PowerShell is
+# the normal shell on Windows and was missing, so every command was silently refused there. The anchors
+# matter: a pattern matches anywhere in the name, so "Write" alone also caught TodoWrite.
+HOOK_MATCHER = r"^(Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|mcp__.*)$"
+
+
+def only_looks(command: str, tool: str = "Bash") -> bool:
+    """True for one plain read-only command: `git status`, `cat notes.txt`."""
+    command = command.strip()
+    if not command or _COMPOUND.search(command):
+        return False
+    words = command.split()
+    first = words[0].lower() if tool == "PowerShell" else words[0]
+    if first == "git":
+        args = words[1:]
+        if any(a.startswith(("--output", "--ext-diff")) for a in args):
+            return False
+        return bool(args) and (args[0] in LOOKING_GIT or args in (["branch"], ["branch", "-a"], ["branch", "--list"]))
+    return first in (LOOKING_POWERSHELL if tool == "PowerShell" else LOOKING)
 
 
 def needs_approval(data: dict[str, Any]) -> bool:
@@ -36,12 +56,8 @@ def needs_approval(data: dict[str, Any]) -> bool:
         return False
     if mode == "acceptEdits" and tool in EDIT_TOOLS:
         return False
-    if tool == "Bash":
-        cmd = str((data.get("tool_input") or {}).get("command", "")).strip()
-        if any(cmd == p.strip() or cmd.startswith(p) for p in SAFE_COMMAND_PREFIXES) and not any(
-            c in cmd for c in ("&&", "||", ";", "|", ">", "`", "$(")
-        ):
-            return False
+    if tool in ("Bash", "PowerShell"):
+        return not only_looks(str((data.get("tool_input") or {}).get("command", "")), tool)
     return True
 
 
@@ -73,7 +89,7 @@ def ask_daemon(data: dict[str, Any], agent: str, timeout: float, summary: str | 
         "cmd": "approval_request", "id": rid, "agent": agent, "tool": tool_key or tool,
         "summary": summary or describe_tool(tool, tool_input), "detail": str(detail)[:400],
         # once: ask every time; "yes, always" doesn't cover it (computer-use takeovers)
-        "once": once,
+        "once": once, "timeout": timeout,
     })
     deadline = time.monotonic() + timeout
     try:
@@ -97,14 +113,20 @@ def ask_daemon(data: dict[str, Any], agent: str, timeout: float, summary: str | 
 
 
 def main(stdin: IO[str] | None = None, stdout: IO[str] | None = None) -> int:
-    stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
     try:
-        data = json.load(stdin)
-    except (json.JSONDecodeError, ValueError):
+        # Claude Code writes UTF-8. Python reads stdin in the Windows code page, which garbled (or
+        # choked on) any command with an accent or an emoji in it.
+        data = json.load(stdin) if stdin else json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+    except (AttributeError, ValueError):
+        return 0
+    if not isinstance(data, dict):
         return 0
     agent = os.environ.get("HEYAGENT_AGENT", "claude")
-    timeout = float(os.environ.get("HEYAGENT_APPROVAL_TIMEOUT", "90"))
+    try:
+        timeout = float(os.environ.get("HEYAGENT_APPROVAL_TIMEOUT", "90"))
+    except ValueError:
+        timeout = 90.0
     tool = str(data.get("tool_name", ""))
     if computer.is_computer_tool(tool) and data.get("permission_mode") != "bypassPermissions":
         tool_input = data.get("tool_input") or {}

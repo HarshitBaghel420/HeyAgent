@@ -71,6 +71,10 @@ class FasterWhisperSTT(STT):
                 # Whisper's own "this was not speech" rule: drops noise it would otherwise caption.
                 if getattr(seg, "no_speech_prob", 0.0) > 0.6 and getattr(seg, "avg_logprob", 0.0) < -1.0:
                     continue
+                # "Bye." is what Whisper writes for a click or a breath, but it also ends a call, so
+                # only drop it when Whisper itself doubts that anyone spoke.
+                if seg.text.strip().lower() in ("bye.", "bye") and getattr(seg, "no_speech_prob", 0.0) > 0.5:
+                    continue
                 kept.append(seg.text.strip())
             text = " ".join(kept).strip()
             self._last_used = time.monotonic()
@@ -111,7 +115,7 @@ class OpenAISTT(STT):
 
 # Whisper sometimes "hears" these in silence or noise.
 _HALLUCINATIONS = {
-    "you", "thank you.", "thanks for watching!", "thanks for watching.", "bye.", ".", "",
+    "you", "thank you.", "thanks for watching!", "thanks for watching.", ".", "",
     "thank you for watching.", "[blank_audio]", "(silence)", "[music]",
 }
 

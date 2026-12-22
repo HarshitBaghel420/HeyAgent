@@ -9,7 +9,7 @@ from typing import Any
 from heyagent import paths
 from heyagent import tools as tool_registry
 from heyagent.agents.activity import describe_tool
-from heyagent.agents.base import Agent, AgentError, ChunkCallback
+from heyagent.agents.base import Agent, AgentError, ChunkCallback, TurnCancelled
 
 
 def _is_tool_result(message: dict[str, Any]) -> bool:
@@ -30,6 +30,7 @@ class AnthropicAgent(Agent):
         self.max_tool_rounds = int(cfg.get("max_tool_rounds", 4))
         self._client = None
         self._stream = None
+        self._cancelled = False
 
     def _history_file(self):
         return paths.data_dir() / f"history-{self.name}.json"
@@ -38,8 +39,9 @@ class AnthropicAgent(Agent):
         f = self._history_file()
         if f.exists():
             try:
-                return json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                data = json.loads(f.read_text(encoding="utf-8"))
+                return data if isinstance(data, list) else []
+            except (OSError, ValueError):
                 return []
         return []
 
@@ -64,8 +66,12 @@ class AnthropicAgent(Agent):
             import anthropic
         except ImportError as e:
             raise AgentError("Install the API extra: pip install 'hey-agent[anthropic]'") from e
+        self._cancelled = False
         if self._client is None:
-            self._client = anthropic.Anthropic()
+            try:
+                self._client = anthropic.Anthropic()
+            except anthropic.AnthropicError as e:  # no API key anywhere
+                raise AgentError(f"Claude API: {e}") from e
         messages = self._load()
         # Keep history starting on a plain user turn (not an orphaned tool result).
         while messages and (messages[0].get("role") != "user" or _is_tool_result(messages[0])):
@@ -76,6 +82,8 @@ class AnthropicAgent(Agent):
         final = None
         try:
             for _round in range(self.max_tool_rounds + 1):
+                if self._cancelled:
+                    raise TurnCancelled(f"{self.label}: stopped")
                 kwargs: dict[str, Any] = {}
                 if tools:
                     kwargs["tools"] = tools
@@ -91,6 +99,8 @@ class AnthropicAgent(Agent):
                 ) as stream:
                     self._stream = stream
                     for delta in stream.text_stream:
+                        if self._cancelled:
+                            raise TurnCancelled(f"{self.label}: stopped")
                         parts.append(delta)
                         if on_chunk:
                             on_chunk(delta)
@@ -111,8 +121,14 @@ class AnthropicAgent(Agent):
                 if parts and on_chunk:
                     on_chunk(" ")
                     parts.append(" ")
-        except anthropic.APIError as e:
-            raise AgentError(f"Claude API error: {e}") from e
+        except AgentError:
+            raise
+        except Exception as e:
+            if self._cancelled:  # closing the stream ends it with whatever error the HTTP library has
+                raise TurnCancelled(f"{self.label}: stopped") from e
+            if isinstance(e, anthropic.APIError):
+                raise AgentError(f"Claude API error: {e}") from e
+            raise
         finally:
             self._stream = None
         if final.stop_reason == "refusal":
@@ -128,6 +144,7 @@ class AnthropicAgent(Agent):
         return reply
 
     def cancel(self) -> None:
+        self._cancelled = True
         stream = self._stream
         if stream is not None:
             try:

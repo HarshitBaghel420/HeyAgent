@@ -71,6 +71,10 @@ def _similar(a: str, b: str) -> bool:
     return len(pb.replace("_", "")) >= 3 and phonetic(a) == pb
 
 
+_WEAK_GREETINGS = {"a", "he"}  # everyday words that a mumbled "hey" can turn into
+_EVERYDAY_NAMES = {"cloud", "germany", "open"}  # and that a name can be heard as, or start with
+
+
 def _is_greeting(tok: str, greetings: list[str]) -> bool:
     if tok in greetings:
         return True
@@ -84,6 +88,7 @@ def match_wake(
     greetings: list[str] | None = None,
     require_greeting: bool = True,
     search_words: int = 4,
+    in_call: bool = False,
 ) -> WakeMatch | None:
     """Find "<greeting> <wake word>" near the start of `text`.
 
@@ -91,6 +96,10 @@ def match_wake(
     split or joined differently ("open code"/"opencode", "c line"), and the greeting glued onto the
     name ("heyclaude"). Returns the agent name and whatever was said after the wake word, with
     original casing.
+
+    `in_call` is for speech in a conversation that is already open, where every sentence is checked
+    and most aren't a wake word. The greeting must then open the sentence, right before the name, so
+    that "make a cloud diagram" stays a request instead of a call to Claude.
     """
     greetings = [g.lower() for g in (greetings or ["hey", "hi", "hello", "okay", "ok", "yo"])]
     raw_tokens = list(_WORD.finditer(text.lower().replace("\u2019", "'")))
@@ -103,7 +112,14 @@ def match_wake(
         return WakeMatch(agent, remainder.strip(" ,.!?;:-"))
 
     def greeted(i: int) -> bool:
-        return not require_greeting or any(_is_greeting(p, greetings) for p in tokens[:i])
+        if not require_greeting:
+            return True
+        if in_call:
+            if tokens[0] in ("ok", "okay") and tokens[1:2] and tokens[1] in _EVERYDAY_NAMES:
+                return False  # "okay, cloud functions it is"
+            return i == 1 and tokens[0] not in _WEAK_GREETINGS and _is_greeting(tokens[0], greetings)
+        # "Hey Claude" is sometimes heard as "a cloud", but only at the very start: "what a cloud".
+        return any(_is_greeting(p, greetings) and (p not in _WEAK_GREETINGS or i == 1) for p in tokens[:i])
 
     for i in range(min(search_words, len(tokens))):
         for agent, words in wake_words.items():
@@ -136,14 +152,21 @@ def match_wake(
     return None
 
 
+_NOT = {"don't", "dont", "not", "never", "didn't", "won't", "shouldn't", "can't", "cannot"}
+
+
 def is_end_phrase(text: str, phrases: list[str]) -> bool:
     words = " ".join(normalize(text))
     if not words:
         return False
     for p in phrases:
         p_norm = " ".join(normalize(p))
-        if words == p_norm or words.endswith(" " + p_norm) and len(words.split()) <= len(p_norm.split()) + 2:
+        if words == p_norm:
             return True
+        if words.endswith(" " + p_norm) and len(words.split()) <= len(p_norm.split()) + 2:
+            before = words[: -len(p_norm)].split()
+            if before[-1] not in _NOT:  # "don't hang up"
+                return True
     return False
 
 

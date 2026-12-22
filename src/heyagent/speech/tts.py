@@ -66,13 +66,25 @@ def _download(url: str, dest: Path, log=print) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     log(f"Downloading {dest.name} (one time)...")
-    with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
-        while True:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            f.write(chunk)
+    try:
+        # The timeout is per read: a stalled connection fails instead of leaving the agent mute forever.
+        with urllib.request.urlopen(url, timeout=30) as r, open(tmp, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            done, told = 0, 0
+            while chunk := r.read(1 << 20):
+                f.write(chunk)
+                done += len(chunk)
+                percent = done * 100 // total if total else 0
+                if percent >= told + 25 and percent < 100:
+                    told = percent // 25 * 25
+                    log(f"Downloading {dest.name}: {told}% of {total // 1_000_000} MB")
+        if total and done != total:
+            raise OSError(f"got {done} of {total} bytes")
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"Could not download {dest.name}: {e}. It is tried again the next time I speak.") from e
     tmp.replace(dest)
+    log(f"{dest.name} is ready.")
 
 
 _ORT_DTYPES = {

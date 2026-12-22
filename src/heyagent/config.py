@@ -184,18 +184,46 @@ def _drop_untouched_old_defaults(user: dict[str, Any], raw: str) -> None:
             user[section].pop(key, None)
 
 
+class ConfigError(RuntimeError):
+    """config.toml can't be used; the message says what to change."""
+
+
+def _parse(path: Path) -> dict[str, Any]:
+    try:
+        raw = path.read_bytes().decode("utf-8-sig", errors="replace")
+        user = tomllib.loads(raw)
+    except OSError as e:
+        raise ConfigError(f"Can't read {path}: {e}") from e
+    except tomllib.TOMLDecodeError as e:
+        hint = ""
+        if "\\" in raw:
+            hint = " Write Windows paths with forward slashes, like \"C:/Users/you/project\"."
+        raise ConfigError(f"There is a mistake in {path}: {e}.{hint}") from e
+    for section, default in DEFAULTS.items():
+        if section in user and isinstance(default, dict) and not isinstance(user[section], dict):
+            raise ConfigError(f"There is a mistake in {path}: '{section}' must be a section, written as [{section}].")
+    for name, agent in user.get("agents", {}).items():
+        if not isinstance(agent, dict):
+            raise ConfigError(f"There is a mistake in {path}: agents need a section, written as [agents.{name}].")
+    _drop_untouched_old_defaults(user, raw)
+    return user
+
+
 def load(path: Path | None = None) -> dict[str, Any]:
     path = path or paths.config_path()
-    user: dict[str, Any] = {}
-    if path.exists():
-        raw = path.read_bytes()
-        user = tomllib.loads(raw.decode("utf-8-sig"))
-        _drop_untouched_old_defaults(user, raw.decode("utf-8-sig", errors="replace"))
-    cfg = deep_merge(DEFAULTS, user)
-    # Choices made in the TUI (like an agent's voice) live in prefs.json and win over the file.
-    cfg = deep_merge(cfg, load_prefs())
+    cfg = deep_merge(DEFAULTS, _parse(path) if path.exists() else {})
+    # Choices made in the TUI (like an agent's voice) live in prefs.json and win over the file. A voice
+    # saved for an agent that has since been removed from the file must not bring half of it back.
+    prefs = load_prefs()
+    if isinstance(prefs.get("agents"), dict):
+        prefs["agents"] = {k: v for k, v in prefs["agents"].items() if k in cfg["agents"] and isinstance(v, dict)}
+    cfg = deep_merge(cfg, prefs)
     # Agents explicitly disabled in the user's file are dropped.
     cfg["agents"] = {k: v for k, v in cfg["agents"].items() if v.get("enabled", True)}
+    # A single phrase may be written without the brackets.
+    for section, key in (("general", "end_phrases"), ("general", "thinking_fillers"), ("wake", "greetings")):
+        if isinstance(cfg[section].get(key), str):
+            cfg[section][key] = [cfg[section][key]]
     return cfg
 
 
@@ -302,7 +330,9 @@ def save_pref(section_path: list[str], value: Any) -> None:
     node[section_path[-1]] = value
     p = paths.config_dir() / "prefs.json"
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(prefs, indent=2), encoding="utf-8")
+    tmp.replace(p)
 
 
 def write_template(path: Path | None = None, force: bool = False) -> Path:
