@@ -3,376 +3,57 @@
 from __future__ import annotations
 
 import math
-import random
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
-from rich.align import Align
-from rich.panel import Panel
-from rich.rule import Rule
 from rich.text import Text
-from textual import on
+from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.css.query import NoMatches
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
-from textual.widget import Widget
-from textual.widgets import Footer, Input, Label, ListItem, ListView, RichLog, Static
+from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from heyagent.agents.activity import as_request
 from heyagent.control import ControlClient, daemon_running
+from heyagent.stage import QUIET
+from heyagent.tui_widgets import (
+    AMBER, BG, FAINT, GREEN, GREY, INSTALL, LINE, MUTED, PANEL, PANEL_2, RED, STAGE_ICONS, STATE_LABEL, TEXT,
+    AgentClicked, AgentRow, AgentTab, ChatView, KeyBar, MessageBox, StageView, agent_color, chip, gradient, logo, meter,
+    mix, shift, voice_name, wake_phrase,
+)
 
-# --------------------------------------------------------------------------- palette
-BG = "#0b0e14"
-PANEL = "#11151f"
-PANEL_2 = "#161b27"
-MUTED = "#6b7280"
-TEXT = "#e5e7eb"
-USER = "#94a3b8"
-AMBER = "#fbbf24"
-
-TYPE_COLORS = {
-    "claude-code": "#e07a5f",
-    "anthropic": "#e07a5f",
-    "codex": "#10b981",
-    "gemini": "#4f8df7",
-    "opencode": "#f5b83d",
-    "cline": "#a78bfa",
-}
-FALLBACK = ["#f472b6", "#22d3ee", "#fb923c", "#84cc16", "#e879f9"]
-
-TYPE_ICONS = {"claude-code": "◉", "anthropic": "◉", "codex": "◎", "gemini": "◈", "opencode": "■", "cline": "◆"}
-
-STATE_LABEL = {
-    "idle": "SLEEPING",
-    "listening": "LISTENING",
-    "hearing": "HEARING YOU",
-    "thinking": "THINKING",
-    "speaking": "SPEAKING",
-    "approval": "NEEDS YOUR OK",
-    "muted": "MUTED",
-    "offline": "OFFLINE",
-}
-
-# A tiny block font for the logo.
-FONT = {
-    "H": ["█ █", "█▀█", "▀ ▀"],
-    "E": ["█▀▀", "█▀▀", "▀▀▀"],
-    "Y": ["█ █", "▀▄▀", " ▀ "],
-    "A": ["█▀█", "█▀█", "▀ ▀"],
-    "G": ["█▀▀", "█ ▄", "▀▀▀"],
-    "N": ["█▄ █", "█ ▀█", "▀  ▀"],
-    "T": ["▀█▀", " █ ", " ▀ "],
-    " ": [" ", " ", " "],
-}
+FULL_SCALE_MIC = 0.06  # loudness (RMS) that fills the mic meter
+FULL_SCALE_VOICE = 0.13
+CAPTION_S = 5.0  # how long a passing remark stays under the cloud
+TYPING_GUARD_S = 0.9  # a question that pops up while you type waits for this long a pause
 
 
-def hex_to_rgb(h: str) -> tuple[int, int, int]:
-    h = h.lstrip("#")
-    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-
-
-def rgb_to_hex(r: float, g: float, b: float) -> str:
-    return "#{:02x}{:02x}{:02x}".format(*(max(0, min(255, int(v))) for v in (r, g, b)))
-
-
-def mix(a: str, b: str, t: float) -> str:
-    ra, ga, ba = hex_to_rgb(a)
-    rb, gb, bb = hex_to_rgb(b)
-    return rgb_to_hex(ra + (rb - ra) * t, ga + (gb - ga) * t, ba + (bb - ba) * t)
-
-
-def shift(color: str, degrees: float) -> str:
-    """Rotate hue, for two-tone gradients."""
-    import colorsys
-
-    r, g, b = (v / 255 for v in hex_to_rgb(color))
-    h, l, s = colorsys.rgb_to_hls(r, g, b)
-    r, g, b = colorsys.hls_to_rgb((h + degrees / 360) % 1, min(0.85, l * 1.1), s)
-    return rgb_to_hex(r * 255, g * 255, b * 255)
-
-
-def logo(color: str) -> Text:
-    word = "HEY AGENT"
-    rows = ["", "", ""]
-    for ch in word:
-        glyph = FONT.get(ch, FONT[" "])
-        for i in range(3):
-            rows[i] += glyph[i] + " "
-    width = len(rows[0])
-    t = Text()
-    end = shift(color, 45)
-    for i, row in enumerate(rows):
-        for x, ch in enumerate(row):
-            t.append(ch, style=f"bold {mix(color, end, x / max(1, width - 1))}")
-        if i < 2:
-            t.append("\n")
-    return t
-
-
-def agent_color(info: dict[str, Any], index: int = 0) -> str:
-    return info.get("color") or TYPE_COLORS.get(info.get("type", ""), FALLBACK[index % len(FALLBACK)])
-
-
-# --------------------------------------------------------------------------- widgets
-class Visualizer(Widget):
-    """Animated, mirrored audio bars that react to state, mic level and the active agent's color."""
-
-    DEFAULT_CSS = "Visualizer { height: 9; }"
-
-    def __init__(self, **kw: Any) -> None:
-        super().__init__(**kw)
-        self.state = "idle"
-        self.color = "#7c8aa5"
-        self.level = 0.0
-        self._level_target = 0.0
-        self._phase = random.random() * 10
-        self._t0 = time.monotonic()
-        self._bars: list[float] = []
-
-    def on_mount(self) -> None:
-        self.set_interval(1 / 24, self._tick)
-
-    def set_level(self, value: float) -> None:
-        self._level_target = min(1.0, value / 0.06)
-
-    def _tick(self) -> None:
-        self.level += (self._level_target - self.level) * 0.35
-        self._level_target *= 0.9
-        self.refresh()
-
-    def _amplitude(self, x: float, n: int, t: float) -> float:
-        center = 1 - abs((x / max(1, n - 1)) * 2 - 1)  # 0 at edges, 1 in the middle
-        env = 0.35 + 0.65 * center ** 1.4
-        s = self.state
-        if s in ("idle", "offline", "muted"):
-            return 0.05 + 0.05 * (0.5 + 0.5 * math.sin(t * 1.3 + x * 0.25)) * env
-        if s in ("listening", "hearing", "approval"):
-            wobble = 0.5 + 0.5 * math.sin(t * 9 + x * 0.8) * math.sin(t * 4.3 + x * 0.31)
-            base = 0.10 + 0.06 * math.sin(t * 2 + x * 0.4)
-            return base + self.level * (0.55 + 0.45 * wobble) * env
-        if s == "thinking":
-            pos = (math.sin(t * 1.8) * 0.5 + 0.5) * (n - 1)
-            pos2 = (math.sin(t * 1.8 + math.pi) * 0.5 + 0.5) * (n - 1)
-            w = max(2.0, n / 12)
-            p = math.exp(-((x - pos) ** 2) / (2 * w * w)) + 0.6 * math.exp(-((x - pos2) ** 2) / (2 * w * w))
-            return 0.08 + 0.85 * p
-        if s == "speaking":
-            v = abs(math.sin(t * 7.1 + x * 0.9) * 0.7 + math.sin(t * 2.9 + x * 0.37) * 0.5
-                    + math.sin(t * 11 + x * 1.7) * 0.3)
-            syll = 0.6 + 0.4 * math.sin(t * 5.3) ** 2
-            return (0.22 + 0.78 * min(1.0, v / 1.1) * syll) * env
-        return 0.05
-
-    def render(self) -> Text:
-        w, h = max(10, self.size.width), max(3, self.size.height)
-        t = time.monotonic() - self._t0 + self._phase
-        top_rows = h // 2 + 1
-        bottom_rows = h - top_rows
-        n = w // 2
-        heights = [min(1.0, max(0.0, self._amplitude(i, n, t))) for i in range(n)]
-        eighths = " ▁▂▃▄▅▆▇█"
-        end = shift(self.color, 50)
-        lines: list[Text] = []
-        for row in range(top_rows):  # row 0 is the top line
-            line = Text()
-            level_from_center = top_rows - 1 - row
-            for i, a in enumerate(heights):
-                fill = a * top_rows * 8 - level_from_center * 8
-                ch = eighths[int(max(0, min(8, fill)))]
-                bright = 0.55 + 0.45 * (level_from_center / max(1, top_rows - 1))
-                col = mix(BG, mix(self.color, end, i / max(1, n - 1)), bright if ch != " " else 0)
-                line.append(ch + " ", style=col)
-            lines.append(line)
-        for row in range(bottom_rows):  # mirrored reflection, dimmer
-            line = Text()
-            for i, a in enumerate(heights):
-                fill = a * top_rows * 8 - (row + 1) * 8
-                ch = "█" if fill >= 8 else ("▀" if fill > 2 else " ")
-                fade = 0.35 * (1 - row / max(1, bottom_rows))
-                col = mix(BG, mix(self.color, end, i / max(1, n - 1)), fade)
-                line.append(ch + " ", style=col)
-            lines.append(line)
-        out = Text("\n").join(lines)
-        return out
-
-
-class AgentCard(Static):
-    """A card per agent: color, wake phrase, voice, session and live status."""
+# --------------------------------------------------------------------------- dialogs
+class Choice(Static):
+    """A button in the approval card."""
 
     DEFAULT_CSS = """
-    AgentCard {
-        height: auto; margin: 0 0 1 0; padding: 0 1;
-        background: #11151f; border: round #2a3142;
-    }
-    AgentCard:hover { background: #161b27; }
+    Choice { width: auto; height: 3; padding: 1 2; margin: 0 2 0 0; }
     """
 
-    def __init__(self, info: dict[str, Any], index: int) -> None:
-        super().__init__()
-        self.info = info
-        self.index = index
-        self.agent_name = info["name"]
-        self.selected = False
-        self.live_state: str | None = None
-        self.pulse = 0.0
-
-    @property
-    def color(self) -> str:
-        return agent_color(self.info, self.index)
+    def __init__(self, key: str, label: str, color: str, decision: str) -> None:
+        super().__init__(Text.assemble((f" {key} ", f"bold {BG} on {color}"), (f"  {label}", f"bold {TEXT}")))
+        self.color, self.decision = color, decision
 
     def on_mount(self) -> None:
-        self._restyle()
-        self.set_interval(1 / 8, self._animate)
+        self.on_leave()
 
-    def _animate(self) -> None:
-        if self.live_state:
-            self.pulse += 0.6
-            self._restyle()
+    def on_enter(self) -> None:
+        self.styles.background = mix(PANEL, self.color, 0.38)
 
-    def set_info(self, info: dict[str, Any]) -> None:
-        self.info = info
-        self._restyle()
-
-    def set_selected(self, selected: bool) -> None:
-        self.selected = selected
-        self._restyle()
-
-    def set_live(self, state: str | None) -> None:
-        self.live_state = state
-        self._restyle()
-
-    def _restyle(self) -> None:
-        c = self.color
-        i = self.info
-        available = i.get("available", True)
-        if self.live_state:
-            glow = 0.55 + 0.45 * math.sin(self.pulse)
-            self.styles.border = ("heavy", mix(PANEL, c, glow))
-            self.styles.background = mix(PANEL, c, 0.10)
-        elif self.selected:
-            self.styles.border = ("round", c)
-            self.styles.background = mix(PANEL, c, 0.06)
-        else:
-            self.styles.border = ("round", "#252b3a")
-            self.styles.background = PANEL
-        icon = TYPE_ICONS.get(i.get("type", ""), "●")
-        self.border_title = f"[b {c}] {icon} {i['label']} [/]"
-        if self.live_state:
-            self.border_subtitle = f"[b {c}]● LIVE · {STATE_LABEL.get(self.live_state, self.live_state).lower()}[/]"
-        elif not available:
-            self.border_subtitle = "[#ef4444]not installed[/]"
-        elif self.selected:
-            self.border_subtitle = f"[{c}]selected[/]"
-        else:
-            self.border_subtitle = ""
-        turns = (i.get("session") or {}).get("turns", 0)
-        sid = (i.get("session") or {}).get("session_id") or ""
-        dim = MUTED if available else "#4b5563"
-        wake = (i.get("wake_words") or [i["name"]])[0]
-        body = Text()
-        body.append("“hey ", style=dim)
-        body.append(wake, style=f"bold {c if available else dim}")
-        body.append("”\n", style=dim)
-        body.append("voice ", style=dim)
-        body.append(f"{i.get('voice') or 'default'}", style=TEXT if available else dim)
-        body.append(" · ", style=dim)
-        body.append(f"{turns}", style=f"bold {c}" if available else dim)
-        body.append(f" turn{'s' if turns != 1 else ''}", style=dim)
-        if sid:
-            body.append(f"\n  {sid[:18]}…" if len(sid) > 18 else f"\n  {sid}", style="#4b5563")
-        self.update(body)
+    def on_leave(self) -> None:
+        self.styles.background = mix(PANEL, self.color, 0.16)
 
     def on_click(self) -> None:
-        self.app.select_agent(self.agent_name)  # type: ignore[attr-defined]
-
-
-class VoiceItem(ListItem):
-    def __init__(self, voice_id: str, desc: str, current: bool, color: str) -> None:
-        super().__init__()
-        self.voice_id = voice_id
-        self.desc = desc
-        self.current = current
-        self.color = color
-
-    def compose(self) -> ComposeResult:
-        accent = {"a": "US", "b": "UK"}.get(self.voice_id[:1], "··")
-        name = self.voice_id.split("_")[-1].title()
-        t = Text()
-        t.append(" ▸ ", style=f"bold {self.color}")
-        t.append(f"{name:<10}", style=f"bold {TEXT}")
-        t.append(f" {accent} ", style=f"{BG} on {MUTED}")
-        t.append(f"  {self.desc}", style=MUTED)
-        if self.current:
-            t.append("  ✓ current", style=f"bold {self.color}")
-        yield Label(t)
-
-
-class VoiceScreen(ModalScreen[None]):
-    BINDINGS = [
-        Binding("escape", "dismiss_screen", "Close"),
-        Binding("enter", "preview", "Preview", priority=True),
-        Binding("s", "set_voice", "Use this voice"),
-    ]
-    DEFAULT_CSS = """
-    VoiceScreen { align: center middle; background: #05070bcc; }
-    #voice-box { width: 78; height: 28; border: round $accent; background: #11151f; padding: 1 2; }
-    #voice-title { height: 3; }
-    #voice-list { height: 1fr; background: #11151f; }
-    #voice-list > ListItem { padding: 0 0; background: #11151f; }
-    #voice-list > ListItem.-highlight { background: #1f2636; }
-    #voice-hint { height: 1; color: #6b7280; }
-    """
-
-    def __init__(self, voices: dict[str, str], agent: str, label: str, current: str | None, color: str) -> None:
-        super().__init__()
-        self.voices = voices
-        self.agent = agent
-        self.label = label
-        self.current = current
-        self.color = color
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="voice-box"):
-            title = Text()
-            title.append("Pick a voice for ", style=TEXT)
-            title.append(self.label, style=f"bold {self.color}")
-            title.append("\nLocal Kokoro voices, free and offline.", style=MUTED)
-            yield Static(title, id="voice-title")
-            yield ListView(
-                *[VoiceItem(v, d, v == self.current, self.color) for v, d in self.voices.items()], id="voice-list"
-            )
-            yield Static("↑↓ browse   ⏎ preview   s use this voice   esc close", id="voice-hint")
-
-    def on_mount(self) -> None:
-        self.query_one("#voice-box").styles.border = ("round", self.color)
-        lv = self.query_one("#voice-list", ListView)
-        for i, v in enumerate(self.voices):
-            if v == self.current:
-                lv.index = i
-        lv.focus()
-
-    def _selected(self) -> str | None:
-        item = self.query_one("#voice-list", ListView).highlighted_child
-        return getattr(item, "voice_id", None) if item else None
-
-    def action_preview(self) -> None:
-        vid = self._selected()
-        if vid:
-            self.app.send({"cmd": "preview_voice", "agent": self.agent, "voice": vid,  # type: ignore[attr-defined]
-                           "text": f"Hi, I'm {vid.split('_')[-1].title()}. This is how I'd sound on your calls."})
-
-    def action_set_voice(self) -> None:
-        vid = self._selected()
-        if vid:
-            self.app.send({"cmd": "set_voice", "agent": self.agent, "voice": vid})  # type: ignore[attr-defined]
-            self.app.notify(f"{self.label} now speaks as {vid.split('_')[-1].title()}", title="Voice saved")
-            self.dismiss(None)
-
-    def action_dismiss_screen(self) -> None:
-        self.dismiss(None)
+        self.screen.decide(self.decision)  # type: ignore[attr-defined]
 
 
 class ApprovalScreen(ModalScreen[None]):
@@ -384,145 +65,386 @@ class ApprovalScreen(ModalScreen[None]):
         Binding("n", "decide('deny')", "Deny"),
         Binding("escape", "decide('deny')", "Deny", show=False),
     ]
-    DEFAULT_CSS = """
-    ApprovalScreen { align: center middle; background: #05070bb0; }
-    #approval-box { width: 76; height: auto; border: heavy #fbbf24; background: #11151f; padding: 1 2; }
-    #approval-detail { margin: 1 0; }
-    #approval-keys { height: 1; margin-top: 1; }
+    DEFAULT_CSS = f"""
+    ApprovalScreen {{ align: center middle; }}
+    #approval-box {{ width: 78; max-width: 94%; height: auto; border: round {AMBER}; background: {PANEL};
+                    padding: 1 2 0 2; border-title-color: {AMBER}; border-title-style: bold;
+                    border-subtitle-color: {MUTED}; }}
+    #approval-detail {{ height: auto; max-height: 8; margin: 1 0 0 0; padding: 0 1; background: {BG}; color: #cbd5e1;
+                       border-left: outer {LINE}; }}
+    #approval-keys {{ height: 3; margin: 1 0 0 0; }}
+    #approval-hint {{ height: 1; margin: 1 0 0 0; color: {MUTED}; }}
+    #approval-time {{ height: 1; }}
     """
 
-    def __init__(self, req: dict[str, Any], color: str) -> None:
+    def __init__(self, req: dict[str, Any], color: str, info: dict[str, Any] | None = None,
+                 typing: bool = False) -> None:
         super().__init__()
         self.req = req
         self.color = color
+        self.info = info or {}
+        # A question can pop up in the middle of a word. The "y" of "maybe" must not approve it.
+        self.armed_at = time.monotonic() + TYPING_GUARD_S if typing else 0.0
+        self._hint = ""
+        self.total = max(1.0, float(req.get("expires") or 0) - time.time())
 
     def compose(self) -> ComposeResult:
+        request = as_request(str(self.req.get("summary", "")))
         with Vertical(id="approval-box"):
-            head = Text()
-            head.append("◉ ", style=f"bold {self.color}")
-            head.append(self.req.get("label") or self.req.get("agent", "agent"), style=f"bold {self.color}")
-            head.append(" wants to\n", style=TEXT)
-            head.append(as_request(str(self.req.get("summary", ""))), style=f"bold {TEXT}")
+            head = chip(self.info, self.color)
+            head.append(f" {self.req.get('label') or self.req.get('agent', 'agent')}", style=f"bold {self.color}")
+            head.append(" wants to ", style=TEXT)
+            head.append(request, style=f"bold {TEXT}")
             yield Static(head)
             detail = str(self.req.get("detail") or "")
-            if detail:
-                yield Static(Panel(Text(detail, style="#e2e8f0"), title=Text(self.req.get("tool", ""), style=MUTED),
-                                   title_align="left", border_style="#334155", style="on #0b0e14"),
-                             id="approval-detail")
-            keys = Text()
-            once = bool(self.req.get("once"))  # e.g. taking over the real mouse: no "always"
-            choices = [("Y", "Allow", "#22c55e"), ("A", "Always this call", AMBER), ("N", "Deny", "#ef4444")]
-            for key, label, col in choices:
-                if once and key == "A":
-                    continue
-                keys.append(f" {key} ", style=f"bold {BG} on {col}")
-                keys.append(f" {label}    ", style=TEXT)
-            yield Static(keys, id="approval-keys")
-            hint = "…or just say “yes” or “no”." if once else "…or just say “yes”, “no” or “yes, always”."
-            yield Static(Text(hint, style=f"italic {MUTED}"))
+            if detail and not request.endswith(" ".join(detail.split())):
+                yield Static(Text(detail), id="approval-detail")
+            with Horizontal(id="approval-keys"):
+                yield Choice("Y", "Allow", GREEN, "allow")
+                if not self.req.get("once"):  # e.g. taking over the real mouse is asked every time
+                    yield Choice("A", "Always this call", AMBER, "always")
+                yield Choice("N", "Deny", RED, "deny")
+            yield Static(id="approval-hint")
+            yield Static(id="approval-time")
 
     def on_mount(self) -> None:
-        self.query_one("#approval-box").styles.border = ("heavy", AMBER)
+        box = self.query_one("#approval-box")
+        box.border_title = "NEEDS YOUR OK"
+        self.set_interval(0.25, self._countdown)
+        self._countdown()
+
+    def _countdown(self) -> None:
+        if time.monotonic() < self.armed_at:
+            hint = "You were typing, so the keys wait until you pause"
+        else:
+            hint = "or say “yes” or “no”" if self.req.get("once") else "or say “yes”, “no” or “yes, always”"
+        if hint != self._hint:
+            self._hint = hint
+            self.query_one("#approval-hint", Static).update(hint)
+        if not self.req.get("expires"):
+            return
+        left = max(0.0, float(self.req["expires"]) - time.time())
+        width = max(10, self.query_one("#approval-time").size.width)
+        filled = round(width * min(1.0, left / self.total))
+        bar = Text("━" * filled, style=mix(PANEL, AMBER, 0.8)).append("━" * (width - filled), style=LINE)
+        self.query_one("#approval-time", Static).update(bar)
+        self.query_one("#approval-box").border_subtitle = f"{int(left // 60)}:{int(left % 60):02d}"
+
+    async def _on_key(self, event: events.Key) -> None:
+        if time.monotonic() < self.armed_at:
+            event.stop()
+            event.prevent_default()
+            self.armed_at = time.monotonic() + TYPING_GUARD_S
+            self.app.keep_typing(event)  # type: ignore[attr-defined]
 
     def action_decide(self, decision: str) -> None:
+        if time.monotonic() >= self.armed_at:
+            self.decide(decision)
+
+    def decide(self, decision: str) -> None:
         self.app.send({"cmd": "approval_decide", "id": self.req.get("id"), "decision": decision})  # type: ignore[attr-defined]
         self.app.close_approval(self)  # type: ignore[attr-defined]
+
+
+class VoiceItem(ListItem):
+    def __init__(self, voice_id: str, desc: str, used_by: list[tuple[dict[str, Any], str]], color: str) -> None:
+        super().__init__()
+        self.voice_id = voice_id
+        self.desc = desc
+        self.used_by = used_by
+        self.color = color
+        self.playing = False
+
+    def compose(self) -> ComposeResult:
+        yield Label(id="voice-line")
+
+    def on_mount(self) -> None:
+        self.show(False)
+
+    def show(self, playing: bool) -> None:
+        self.playing = playing
+        who, _, character = self.desc.partition(", ")
+        t = Text(no_wrap=True)
+        t.append(" ♪ " if playing else "   ", style=f"bold {self.color}")
+        t.append(f"{voice_name(self.voice_id):<11}", style=f"bold {self.color if playing else TEXT}")
+        t.append(f"{who:<16}", style=MUTED)
+        t.append(f"{character:<30}", style=MUTED)
+        for info, color in self.used_by:
+            t.append(" ").append_text(chip(info, color))
+        self.query_one("#voice-line", Label).update(t)
+
+
+class VoiceScreen(ModalScreen[None]):
+    BINDINGS = [
+        Binding("escape", "dismiss_screen", "Close"),
+        Binding("enter", "preview", "Preview", priority=True),
+        Binding("s", "set_voice", "Use this voice"),
+    ]
+    DEFAULT_CSS = f"""
+    VoiceScreen {{ align: center middle; }}
+    #voice-box {{ width: 82; max-width: 96%; height: auto; max-height: 92%; background: {PANEL}; padding: 1 1 0 1;
+                 border-title-style: bold; }}
+    #voice-title {{ height: 2; padding: 0 2; color: {MUTED}; }}
+    #voice-list {{ height: auto; max-height: 20; background: {PANEL}; scrollbar-size-vertical: 1;
+                  scrollbar-color: {LINE}; scrollbar-background: {PANEL}; }}
+    #voice-list > ListItem {{ background: {PANEL}; height: 1; }}
+    #voice-list > ListItem.-highlight, #voice-list:focus > ListItem.-highlight {{ background: {PANEL_2}; }}
+    #voice-hint {{ height: 1; margin: 1 0 0 0; padding: 0 2; }}
+    """
+
+    def __init__(self, voices: dict[str, str], agent: str, label: str, current: str | None, color: str,
+                 engine: str = "kokoro", used: dict[str, list[tuple[dict[str, Any], str]]] | None = None) -> None:
+        super().__init__()
+        self.voices = voices
+        self.agent = agent
+        self.label = label
+        self.current = current
+        self.color = color
+        self.engine = engine
+        self.used = used or {}
+
+    def compose(self) -> ComposeResult:
+        about = {"kokoro": "Free and offline.", "system": "The voices of your computer.",
+                 "piper": "Your Piper voice.", "openai": "OpenAI's voices (paid).",
+                 "elevenlabs": "Your ElevenLabs voice (paid)."}.get(self.engine, "")
+        with Vertical(id="voice-box"):
+            yield Static(f"{about} The icons show which agents use a voice now.", id="voice-title")
+            yield ListView(*[VoiceItem(v, d, self.used.get(v, []), self.color) for v, d in self.voices.items()],
+                           id="voice-list")
+            hint = Text()
+            for key, what in (("enter", "listen"), ("S", "use this voice"), ("esc", "close")):
+                hint.append(f" {key} ", style=f"bold {TEXT} on {LINE}").append(f" {what}   ", style=MUTED)
+            yield Static(hint, id="voice-hint")
+
+    def on_mount(self) -> None:
+        box = self.query_one("#voice-box")
+        box.styles.border = ("round", self.color)
+        box.styles.border_title_color = self.color
+        box.border_title = f"A voice for {self.label}"
+        lv = self.query_one("#voice-list", ListView)
+        for i, v in enumerate(self.voices):
+            if v == self.current:
+                lv.index = i
+        lv.focus()
+
+    def _item(self) -> VoiceItem | None:
+        item = self.query_one("#voice-list", ListView).highlighted_child
+        return item if isinstance(item, VoiceItem) else None
+
+    @on(ListView.Selected)
+    def _clicked(self) -> None:
+        self.action_preview()
+
+    def action_preview(self) -> None:
+        item = self._item()
+        if item:
+            for other in self.query(VoiceItem):
+                if other.playing or other is item:
+                    other.show(other is item)
+            self.app.send({"cmd": "preview_voice", "agent": self.agent, "voice": item.voice_id,  # type: ignore[attr-defined]
+                           "text": f"Hi, I'm {voice_name(item.voice_id)}. This is how I'd sound on your calls."})
+
+    def action_set_voice(self) -> None:
+        item = self._item()
+        if item:
+            self.app.send({"cmd": "set_voice", "agent": self.agent, "voice": item.voice_id})  # type: ignore[attr-defined]
+            self.app.notify(f"{self.label} now speaks as {voice_name(item.voice_id)}", title="Voice saved")
+            self.dismiss(None)
+
+    def action_dismiss_screen(self) -> None:
+        self.dismiss(None)
+
+
+class HelpScreen(ModalScreen[None]):
+    BINDINGS = [Binding("escape,f1,q,enter", "dismiss_screen", "Close")]
+    DEFAULT_CSS = f"""
+    HelpScreen {{ align: center middle; }}
+    #help-box {{ width: 82; max-width: 96%; height: auto; max-height: 94%; border: round {LINE}; background: {PANEL};
+                padding: 1 2; border-title-color: {TEXT}; border-title-style: bold; border-subtitle-color: {MUTED};
+                scrollbar-size-vertical: 1; }}
+    #help-box > Static {{ height: auto; }}
+    """
+    SAY = [
+        ("“hey claude, run the tests”", "start a call; use any agent's name"),
+        ("just keep talking", "no wake word needed during a call"),
+        ("talk over the agent", "it stops and listens"),
+        ("“hey codex”", "switch to another agent mid-call"),
+        ("“yes” · “no” · “yes, always”", "answer when it asks for permission"),
+        ("“bye”", "hang up"),
+    ]
+    KEYS = [
+        ("Ctrl+T", "talk without the wake word"),
+        ("Esc", "interrupt the voice, or stop the work"),
+        ("Ctrl+E", "hang up"),
+        ("Ctrl+Up / Ctrl+Down", "switch agent (or click one)"),
+        ("F2", "mute the microphone"),
+        ("Ctrl+O", "pick a voice for the selected agent"),
+        ("Ctrl+N", "start a new session with the agent"),
+        ("PageUp / PageDown", "scroll the conversation"),
+        ("Up / Down", "bring back what you typed before"),
+        ("Ctrl+Q", "close this window; HeyAgent keeps listening"),
+        ("Ctrl+X", "stop HeyAgent completely"),
+    ]
+
+    def __init__(self, session: str | None) -> None:
+        super().__init__()
+        self.session = session
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="help-box"):
+            t = Text()
+            for title, rows in (("Say", self.SAY), ("Press", self.KEYS)):
+                t.append(f"{title}\n", style=f"bold {AMBER}")
+                for key, what in rows:
+                    t.append(f"  {key:<31}", style=TEXT).append(f"{what}\n", style=MUTED)
+                t.append("\n")
+            if self.session:
+                t.append("Continue this session in a terminal\n", style=f"bold {AMBER}")
+                t.append(f"  {self.session}\n", style=TEXT)
+            t.rstrip()
+            yield Static(t)
+
+    def on_mount(self) -> None:
+        box = self.query_one("#help-box")
+        box.border_title = "How to use HeyAgent"
+        box.border_subtitle = "esc closes this"
+
+    def on_click(self) -> None:
+        self.dismiss(None)
+
+    def action_dismiss_screen(self) -> None:
+        self.dismiss(None)
 
 
 # --------------------------------------------------------------------------- app
 class HeyAgentApp(App):
     TITLE = "HeyAgent"
+    ENABLE_COMMAND_PALETTE = False
     CSS = f"""
     Screen {{ background: {BG}; }}
-    #top {{ height: 5; padding: 1 2 0 2; background: {BG}; }}
+    ModalScreen {{ background: #05070b 72%; }}
+    #header {{ height: 1; padding: 0 2; }}
     #logo {{ width: auto; }}
-    #top-info {{ width: 1fr; content-align: right middle; color: {MUTED}; padding-top: 1; }}
+    #top-info {{ width: 1fr; content-align: right top; color: {MUTED}; }}
+    .-tall #header {{ height: 5; padding: 1 2; }}
+    #tabs {{ height: 1; padding: 0 2; display: none; }}
+    .-narrow #tabs {{ display: block; }}
+    .-narrow #side {{ display: none; }}
     #body {{ height: 1fr; padding: 0 1; }}
-    #side {{ width: 36; padding: 0 1 0 0; }}
-    #side-title {{ height: 1; color: {MUTED}; padding: 0 1; }}
-    #cards {{ height: 1fr; scrollbar-size-vertical: 1; }}
-    #hints {{ height: auto; padding: 0 1; color: {MUTED}; }}
+    #side {{ width: 34; padding: 1 1 0 0; }}
+    #agents {{ height: auto; max-height: 1fr; scrollbar-size-vertical: 0; }}
+    #side-info {{ height: auto; padding: 0 1; margin: 1 0 0 0; border-top: solid {LINE}; }}
     #main {{ width: 1fr; }}
-    #stage {{ height: 15; border: round #252b3a; background: {PANEL}; padding: 0 1; }}
-    #activity {{ height: 1; content-align: center middle; }}
+    #stage {{ height: auto; border: round {LINE}; padding: 0 1; }}
     #stage-label {{ height: 1; content-align: center middle; }}
-    #viz {{ height: 9; }}
-    #caption {{ height: 2; content-align: center middle; color: {TEXT}; }}
-    #log {{ height: 1fr; border: round #252b3a; background: {PANEL}; padding: 0 1;
-            scrollbar-size-vertical: 1; margin-top: 1; }}
-    #input {{ margin-top: 1; border: round #252b3a; background: {PANEL}; }}
-    #input:focus {{ border: round #4f8df7; }}
-    #statusbar {{ height: 1; padding: 0 2; background: #0f131c; }}
-    Footer {{ background: #0f131c; }}
+    #caption {{ height: 2; content-align: center top; text-align: center; padding: 0 2; }}
+    .-short #caption {{ height: 1; }}
+    #input {{ height: 3; margin: 0; padding: 0 1; border: round {LINE}; background: {BG}; color: {TEXT};
+             background-tint: {BG} 0%; }}
+    #input > .input--placeholder {{ color: {FAINT}; }}
+    Toast {{ background: {PANEL_2}; }}
     """
     BINDINGS = [
-        Binding("ctrl+t", "talk", "Talk"),
+        Binding("ctrl+t", "talk", "Talk", priority=True),
         Binding("escape", "stop_speaking", "Interrupt"),
-        Binding("ctrl+e", "hangup", "End call"),
+        # The message box is always focused and has its own ideas about these two keys.
+        Binding("ctrl+e", "hangup", "End call", priority=True),
+        Binding("ctrl+x", "shutdown", "Stop daemon", show=False, priority=True),
         Binding("ctrl+up", "prev_agent", "Prev agent", show=False),
         Binding("ctrl+down", "next_agent", "Next agent", show=False),
         Binding("ctrl+o", "voices", "Voices"),
         Binding("ctrl+n", "new_session", "New session"),
+        Binding("ctrl+r", "reconnect", "Reconnect", show=False),
+        Binding("f1", "help", "Help"),
         Binding("f2", "mute", "Mute"),
-        Binding("ctrl+x", "shutdown", "Stop daemon", show=False),
+        Binding("pageup", "scroll_chat(-1)", "Scroll up", show=False, priority=True),
+        Binding("pagedown", "scroll_chat(1)", "Scroll down", show=False, priority=True),
         Binding("ctrl+q", "quit", "Close"),
     ]
 
-    def __init__(self, client: ControlClient) -> None:
+    def __init__(self, client: ControlClient, connect: Callable[[], ControlClient] | None = None,
+                 start: Callable[[], Any] | None = None) -> None:
         super().__init__()
         self.client = client
-        self.snapshot: dict[str, Any] = client.hello
-        self.agents: list[dict[str, Any]] = list(client.hello.get("agents", []))
-        self.selected: str = client.hello.get("selected") or (self.agents[0]["name"] if self.agents else "")
-        self.state = client.hello.get("state", "idle")
-        self.active: str | None = client.hello.get("active")
-        self.muted = bool(client.hello.get("muted"))
+        self._connect = connect  # how to reach the daemon again after it went away
+        self._start = start  # how to start it
         self.connected = True
+        self.approval: ApprovalScreen | None = None
         self.level = 0.0
         self.caption = ""
+        self._caption_until = 0.0  # 0: stays until something else happens
+        self._said_at = 0.0  # when the sentence in the caption started playing, and how long it takes
+        self._said_s = 0.0
         self.thinking_since: float | None = None
         self.hearing = False
+        self.transcribing = False
         self.activity = ""
-        self.approval: ApprovalScreen | None = None
         self._last_error = ""
         self._last_error_t = 0.0
+        self._stop_asked = 0.0
+        self._shown: dict[str, Text] = {}
+        self._borders: dict[str, str] = {}
+        self._leaving = False
+        self._take(client.hello)
+
+    def _take(self, hello: dict[str, Any]) -> None:
+        self.snapshot: dict[str, Any] = hello
+        self.agents: list[dict[str, Any]] = list(hello.get("agents", []))
+        self.selected: str = hello.get("selected") or (self.agents[0]["name"] if self.agents else "")
+        self.state: str = hello.get("state", "idle")
+        self.active: str | None = hello.get("active")
+        self.muted = bool(hello.get("muted"))
 
     # ------------------------------------------------------------- layout
     def compose(self) -> ComposeResult:
-        with Horizontal(id="top"):
+        with Horizontal(id="header"):
             yield Static(id="logo")
             yield Static(id="top-info")
+        with Horizontal(id="tabs"):
+            for i, a in enumerate(self.agents):
+                yield AgentTab(a, i)
         with Horizontal(id="body"):
             with Vertical(id="side"):
-                yield Static("AGENTS", id="side-title")
-                with VerticalScroll(id="cards"):
+                with VerticalScroll(id="agents", can_focus=False):
                     for i, a in enumerate(self.agents):
-                        yield AgentCard(a, i)
-                yield Static(id="hints")
+                        yield AgentRow(a, i)
+                yield Static(id="side-info")
             with Vertical(id="main"):
                 with Vertical(id="stage"):
+                    yield StageView(id="viz")
                     yield Static(id="stage-label")
-                    yield Visualizer(id="viz")
                     yield Static(id="caption")
-                    yield Static(id="activity")
-                yield RichLog(id="log", wrap=True, markup=False, highlight=False)
-                yield Input(placeholder="", id="input")
-        yield Static(id="statusbar")
-        yield Footer()
+                yield ChatView(id="log")
+                yield MessageBox(id="input")
+        yield KeyBar()
 
     def on_mount(self) -> None:
-        hints = Text()
-        for key, what in [("hey <agent>", "start a call"), ("ctrl+t", "talk, no wake word"), ("esc", "interrupt"),
-                          ("ctrl+e", "hang up"), ("ctrl+↑↓", "switch agent"), ("ctrl+o", "voices"), ("f2", "mute")]:
-            hints.append(f"{key:>11} ", style=f"bold {TEXT}")
-            hints.append(f"{what}\n", style=MUTED)
-        self.query_one("#hints", Static).update(hints)
+        self._fit(self.size.width, self.size.height)
         self._apply_selection()
-        self._render_all()
-        self.set_interval(0.25, self._render_dynamic)
-        threading.Thread(target=self._reader, daemon=True).start()
+        self.set_interval(0.125, self._render_dynamic)
+        self._listen(self.client)
         self.query_one("#input", Input).focus()
-        self._system_line(f"Connected. {len(self.agents)} agents ready · voice engine: {self.snapshot.get('tts', '?')}")
+        self._show_open_question()
+
+    def on_resize(self, event: events.Resize) -> None:
+        self._fit(event.size.width, event.size.height)
+
+    def _fit(self, width: int, height: int) -> None:
+        """Give the picture as much room as the window can spare and leave the rest to the chat."""
+        try:
+            base = self.screen_stack[0]
+            base.set_class(width < 96, "-narrow")
+            base.set_class(height >= 40, "-tall")
+            base.set_class(height < 27, "-short")
+            rows = 5 if height < 27 else 7 if height < 30 else 9 if height < 38 else 11 if height < 48 else 13
+            self.query_one("#viz", StageView).styles.height = rows
+            for row in self.query(AgentRow):
+                row.set_class(height < 27, "-tight")
+            self._render_header()
+        except (NoMatches, IndexError):
+            pass  # not built yet, or already closing
+
+    def _show_open_question(self) -> None:
         pending = self.snapshot.get("approval")
         if pending:
             # A permission question was already open when this window attached: show it, or the
@@ -533,110 +455,209 @@ class HeyAgentApp(App):
     def send(self, obj: dict[str, Any]) -> None:
         try:
             self.client.send(obj)
-        except OSError:
-            self.notify("Lost connection to HeyAgent", severity="error")
+        except (OSError, ValueError):
+            self.notify("HeyAgent isn't running", severity="error")
 
-    def _reader(self) -> None:
+    def _listen(self, client: ControlClient) -> None:
+        threading.Thread(target=self._reader, args=(client,), daemon=True).start()
+
+    def _reader(self, client: ControlClient) -> None:
         try:
-            for ev in self.client.events():
+            for ev in client.events():
                 self.call_from_thread(self.handle_event, ev)
-        except OSError:
+        except (OSError, ValueError):
             pass
+        except RuntimeError:
+            return  # the window closed
         try:
             self.call_from_thread(self._disconnected)
         except Exception:
-            pass
+            return
+        while self._connect is not None and not self._leaving:  # it may come back, e.g. after an update
+            time.sleep(1.5)
+            try:
+                fresh = self._connect()
+            except (OSError, ValueError):
+                continue
+            try:
+                self.call_from_thread(self._reconnected, fresh)
+            except Exception:
+                fresh.close()
+            return
 
     def _disconnected(self) -> None:
         self.connected = False
         self.state = "offline"
+        self.hearing = self.transcribing = False
+        self._say("I'll be back as soon as HeyAgent runs again. Press Ctrl+R to start it." if self._start
+                  else "The connection to HeyAgent was lost.")
         try:
-            self._system_line("Disconnected from the HeyAgent daemon.", color="#ef4444")
+            chat = self.query_one("#log", ChatView)
+            chat.abandon("stopped")
+            chat.sent("", "not sent")
+            chat.line("HeyAgent stopped", color=RED)
         except NoMatches:
             return  # the window is already closing
+        if self.approval is not None:
+            self.close_approval(self.approval)
         self._render_all()
+
+    def _reconnected(self, client: ControlClient) -> None:
+        self.client.close()
+        self.client = client
+        self.connected = True
+        names = [a["name"] for a in self.agents]
+        self._take(client.hello)
+        if [a["name"] for a in self.agents] != names:
+            self._rebuild_agents()
+        self._show_agents()
+        self._say("")
+        self.query_one("#log", ChatView).line("HeyAgent is back", color=GREEN)
+        self._apply_selection()
+        self._listen(client)
+        self._show_open_question()
+
+    def _rebuild_agents(self) -> None:
+        for box, kind in (("#agents", AgentRow), ("#tabs", AgentTab)):
+            home = self.query_one(box)
+            home.remove_children()
+            home.mount(*[kind(a, i) for i, a in enumerate(self.agents)])
+
+    def _show_agents(self) -> None:
+        by_name = {a["name"]: a for a in self.agents}
+        for widget in [*self.query(AgentRow), *self.query(AgentTab)]:
+            if widget.agent_name in by_name:
+                widget.info = by_name[widget.agent_name]
+                widget.refresh(layout=isinstance(widget, AgentTab))
 
     # ------------------------------------------------------------- events
     def handle_event(self, ev: dict[str, Any]) -> None:
+        try:
+            self._handle(ev)
+        except NoMatches:
+            return  # closing
+        if ev.get("type") != "level":
+            self._render_dynamic()
+
+    def _handle(self, ev: dict[str, Any]) -> None:
         t = ev.get("type")
         if t == "level":
-            self.level = ev.get("value", 0.0)
-            self.query_one("#viz", Visualizer).set_level(self.level)
+            self.level = 0.0 if self.muted else min(1.0, float(ev.get("value") or 0.0) / FULL_SCALE_MIC)
+            stage = self.query_one("#viz", StageView).stage
+            stage.mic = self.level
+            stage.voice = min(1.0, float(ev.get("voice") or 0.0) / FULL_SCALE_VOICE)
             return
-        replay = bool(ev.get("replay"))
-        if t == "state":
-            new_state = ev.get("state", self.state)
-            if new_state == "thinking" and self.state != "thinking":
-                self.thinking_since = time.monotonic()
-            if new_state != "thinking":
-                self.thinking_since = None
-            if new_state != "listening":
-                self.hearing = False
-            self.state = new_state
-            self.active = ev.get("agent")
-            self.muted = bool(ev.get("muted"))
-            if ev.get("selected"):
-                self.selected = ev["selected"]
-                self._apply_selection()
-            if new_state in ("idle", "listening"):
-                self.caption = ""
-                self.activity = ""
-            self._render_all()
+        replay = bool(ev.get("replay"))  # what happened before this window opened
+        chat = self.query_one("#log", ChatView)
+        who = ev.get("agent")
+        info, color = self._info(who), self._color_of(who)
+        if t == "transcript":
+            text = str(ev.get("text", ""))
+            when = float(ev.get("ts") or time.time())
+            if ev.get("role") == "user":
+                self.hearing = self.transcribing = False
+                self._say("")
+                chat.message(info, color, text, when, queued=bool(ev.get("queued")) and not replay)
+            else:
+                chat.answer(info, color, text, when, ev.get("seconds"))
+        elif t == "activity":
+            self.activity = str(ev.get("text", ""))
+            chat.step(color, self.activity)
+        elif t == "wake":
+            chat.line(f"{ev.get('label')} is on the line", color=color, icon="●")
+        elif t == "sleep":
+            chat.abandon("stopped")
+            chat.sent("", "not sent")
+            chat.line("call ended", icon="○")
+        elif t == "error":
+            self._error(chat, str(ev.get("message", "")), replay)
+        elif t == "cancelled":
+            chat.abandon("stopped")
+        elif replay:
+            return  # the rest only matters while it happens
+        elif t == "state":
+            self._new_state(ev)
         elif t == "snapshot":
             self.snapshot = ev
             by_name = {a["name"]: a for a in ev.get("agents", [])}
             self.agents = [by_name.get(a["name"], a) for a in self.agents]
-            for card in self.query(AgentCard):
-                if card.agent_name in by_name:
-                    card.set_info(by_name[card.agent_name])
-        elif t == "transcript":
-            self._bubble(ev)
-            if ev.get("role") == "user":
-                self.hearing = False
-                self.caption = ""
+            self._show_agents()
+        elif t == "partial":
+            chat.partial(info, color, str(ev.get("text") or ""))
         elif t == "speaking":
-            self.caption = ev.get("text", "")
-        elif t == "partial" and self.state == "thinking":
-            self.caption = (ev.get("text") or "")[-160:]
-        elif t == "activity":
-            self.activity = ev.get("text", "")
-            log = self.query_one("#log", RichLog)
-            line = Text("   › ", style=self._color_of(ev.get("agent")))
-            line.append(self.activity, style=MUTED)
-            log.write(line)
-        elif t == "approval" and not replay:
+            self._say(str(ev.get("text", "")), seconds=float(ev.get("seconds") or 0))
+        elif t == "dequeued":
+            chat.sent(str(who), "not sent" if ev.get("dropped") else "")
+        elif t == "approval":
             self._show_approval(ev)
         elif t == "approval_result":
-            if self.approval is not None and self.approval.req.get("id") == ev.get("id"):
-                self.close_approval(self.approval)
-            if not replay and not ev.get("auto"):
-                verdict = {"allow": "allowed", "always": "allowed for this call", "deny": "denied",
-                           "timeout": "no answer, skipped"}.get(ev.get("decision"), ev.get("decision"))
-                self._system_line(f"you {verdict}" if ev.get("decision") != "timeout" else verdict,
-                                  color="#22c55e" if ev.get("decision") in ("allow", "always") else "#ef4444",
-                                  icon="✓" if ev.get("decision") in ("allow", "always") else "✕")
-        elif t == "user_speaking" and ev.get("agent"):
-            self.hearing = True
-        elif t == "wake":
-            self._system_line(f"{ev.get('label')} picked up", color=self._color_of(ev.get("agent")), icon="●")
-        elif t == "sleep":
-            self._system_line("call ended", icon="○")
-        elif t == "barge_in" and not replay:
-            self.caption = "⏸ interrupted, go ahead"
-        elif t == "ignored" and not replay:
-            self.caption = f"heard “{ev.get('text', '')}”, no wake word"
-        elif t == "error":
-            message = ev.get("message", "")
-            now = time.monotonic()
-            repeat = message == self._last_error and now - self._last_error_t < 30
-            self._last_error, self._last_error_t = message, now
-            if not repeat:
-                self._system_line(message, color="#ef4444", icon="!")
-                if not replay:
-                    self.notify(message[:200], title="Something went wrong", severity="error")
+            self._approval_done(chat, ev)
+        elif t == "user_speaking":
+            self.hearing, self.transcribing = True, False
+        elif t == "user_quiet":
+            self.hearing, self.transcribing = False, bool(ev.get("transcribing"))
+        elif t == "barge_in":
+            self._say("Go ahead, I'm listening.", keep=CAPTION_S)
+        elif t == "ignored":
+            self._say(f"Heard “{ev.get('text', '')}”, but no wake word.", keep=CAPTION_S)
         elif t == "log":
-            self._system_line(ev.get("message", ""))
-        self._render_dynamic()
+            self._log(chat, str(ev.get("message", "")))
+
+    def _new_state(self, ev: dict[str, Any]) -> None:
+        new = ev.get("state", self.state)
+        if new == "thinking" and self.thinking_since is None:
+            self.thinking_since = time.monotonic()
+        elif new in ("idle", "listening"):
+            self.thinking_since = None
+            self.activity = ""
+            if self.state not in ("idle", "listening"):
+                self._say("")
+        if new in ("thinking", "speaking"):
+            self.transcribing = False
+        self.state = new
+        self.active = ev.get("agent")
+        self.muted = bool(ev.get("muted"))
+        if self.muted:
+            self.hearing = self.transcribing = False
+            self.level = self.query_one("#viz", StageView).stage.mic = 0.0
+        if ev.get("selected"):
+            self.selected = ev["selected"]
+        self._apply_selection()
+
+    def _approval_done(self, chat: ChatView, ev: dict[str, Any]) -> None:
+        if self.approval is not None and self.approval.req.get("id") == ev.get("id"):
+            self.close_approval(self.approval)
+        if ev.get("auto"):
+            return
+        text, color, icon = {
+            "allow": ("you allowed it", GREEN, "✓"),
+            "always": ("allowed for the rest of this call", GREEN, "✓"),
+            "deny": ("you said no", RED, "✕"),
+            "timeout": ("no answer, so it was skipped", AMBER, "✕"),
+        }.get(str(ev.get("decision")), (str(ev.get("decision")), MUTED, "·"))
+        chat.line(text, color=color, icon=icon)
+
+    def _error(self, chat: ChatView, message: str, replay: bool) -> None:
+        now = time.monotonic()
+        repeat = message == self._last_error and now - self._last_error_t < 30
+        self._last_error, self._last_error_t = message, now
+        chat.abandon("failed")
+        if not repeat:
+            chat.error(message)
+            if not replay:
+                self.notify(message[:200], title="Something went wrong", severity="error")
+
+    def _log(self, chat: ChatView, message: str) -> None:
+        if message.startswith(("Downloading", "Loading")):
+            self._say(message, keep=20)
+        elif not message.startswith("HeyAgent ready"):
+            chat.line(message)
+
+    def _say(self, text: str, keep: float = 0.0, seconds: float = 0.0) -> None:
+        """Put a line under the cloud: until further notice, or for `keep` seconds."""
+        self.caption = text
+        self._caption_until = time.monotonic() + keep if keep else 0.0
+        self._said_at, self._said_s = time.monotonic(), seconds
 
     # ------------------------------------------------------------- rendering
     def _info(self, name: str | None) -> dict[str, Any]:
@@ -649,7 +670,7 @@ class HeyAgentApp(App):
         for i, a in enumerate(self.agents):
             if a["name"] == name:
                 return agent_color(a, i)
-        return "#7c8aa5"
+        return GREY
 
     def _label(self, name: str | None) -> str:
         return self._info(name).get("label") or (name or "agent")
@@ -657,27 +678,30 @@ class HeyAgentApp(App):
     def _effective_state(self) -> str:
         if not self.connected:
             return "offline"
-        if self.muted:
+        # Muting only silences the microphone: an agent that works or talks still does.
+        if self.muted and self.state in ("idle", "listening"):
             return "muted"
-        if self.state == "listening" and self.hearing:
-            return "hearing"
+        if self.state in ("idle", "listening"):
+            if self.transcribing:
+                return "transcribing"
+            if self.hearing:
+                return "hearing"
         return self.state
 
     def _render_all(self) -> None:
         try:
-            self._render_all_now()
+            self._render_header()
+            self._render_dynamic_now()
         except NoMatches:
             pass  # the window is closing (e.g. the daemon hung up mid-teardown); nothing to draw on
 
-    def _render_all_now(self) -> None:
-        focus = self.active or self.selected
-        color = self._color_of(focus)
-        self.query_one("#logo", Static).update(logo(color))
-        self.query_one("#stage").styles.border = ("round", mix("#252b3a", color, 0.55 if self.active else 0.2))
-        for card in self.query(AgentCard):
-            card.set_live(self.state if card.agent_name == self.active else None)
-        self.query_one("#input", Input).placeholder = f"Message {self._label(self.selected)}… (the reply is spoken)"
-        self._render_dynamic_now()
+    def _render_header(self) -> None:
+        color = self._color_of(self.active or self.selected)
+        if self.size.height >= 40:
+            self.query_one("#logo", Static).update(logo(color))
+        else:
+            end = shift(color, 45)
+            self.query_one("#logo", Static).update(gradient("▄▟█▙▄ ", color, end) + gradient("HeyAgent", color, end))
 
     def _render_dynamic(self) -> None:
         try:
@@ -685,103 +709,115 @@ class HeyAgentApp(App):
         except NoMatches:
             pass
 
+    def _put(self, where: str, text: Text) -> None:
+        """Change a line of text, but only if it is different: every change costs a new layout."""
+        widget = self.query_one(where, Static)
+        if self._shown.get(where) != text:
+            self._shown[where] = text
+            widget.update(text)
+
     def _render_dynamic_now(self) -> None:
         state = self._effective_state()
+        now = time.monotonic()
         focus = self.active or self.selected
+        info = self._info(focus)
         color = AMBER if state == "approval" else self._color_of(focus)
-        viz = self.query_one("#viz", Visualizer)
-        viz.state = state
-        viz.color = color if state not in ("idle", "muted", "offline") else mix("#7c8aa5", color, 0.35)
+        calm = state in QUIET
+        kind = info.get("type", "")
+        self.query_one("#viz", StageView).show(state, mix(GREY, color, 0.30) if calm else color,
+                                               STAGE_ICONS.get(kind, kind))
+        for where, tint in (("#stage", mix(LINE, color, 0.15 if calm else 0.6)),
+                            ("#input", mix(LINE, self._color_of(self.selected), 0.55))):
+            if self._borders.get(where) != tint:
+                self._borders[where] = tint
+                self.query_one(where).styles.border = ("round", tint)
 
+        # What is going on, in two or three words.
         label = Text(justify="center")
-        dot = {"idle": "○", "muted": "⊘", "offline": "✕"}.get(state, "●")
-        pulse = 0.6 + 0.4 * math.sin(time.monotonic() * 4)
-        label.append(f"{dot} ", style=f"bold {mix(PANEL, color, pulse)}")
-        label.append(STATE_LABEL.get(state, state.upper()), style=f"bold {color}")
-        if self.active:
-            label.append("  ·  ", style=MUTED)
-            label.append(self._label(self.active), style=f"bold {TEXT}")
+        pulse = 0.6 + 0.4 * math.sin(now * 4)
+        label.append("○ " if state == "idle" else "✕ " if state in ("offline", "muted") else "● ",
+                     style=f"bold {mix(PANEL, GREY if calm else color, 1 if calm else pulse)}")
+        label.append(STATE_LABEL.get(state, state.upper()), style=f"bold {MUTED if calm else color}")
+        if self.active and state != "offline":
+            label.append("  ·  ", style=FAINT).append(self._label(self.active), style=f"bold {TEXT}")
+        if self.thinking_since and state in ("thinking", "speaking", "approval"):
+            spent = int(now - self.thinking_since)
+            label.append(f"  {spent // 60}:{spent % 60:02d}", style=FAINT)
+        self._put("#stage-label", label)
+        self._put("#caption", self._caption(state, info, color, now))
+
+        for i, row in enumerate(self.query(AgentRow)):
+            live = self.state if row.agent_name == self.active and self.connected else None
+            if live or row.live != live or row.selected != (row.agent_name == self.selected):
+                row.live, row.selected = live, row.agent_name == self.selected
+                row.refresh()
+        for tab in self.query(AgentTab):
+            live = self.state if tab.agent_name == self.active and self.connected else None
+            if tab.live != live or tab.selected != (tab.agent_name == self.selected):
+                tab.live, tab.selected = live, tab.agent_name == self.selected
+                tab.refresh(layout=True)
+
+        top = Text(justify="right", no_wrap=True)
+        ready = sum(1 for a in self.agents if a.get("available", True))
+        engine = str(self.snapshot.get("tts") or "").title()
+        if self.size.width >= 80:
+            top.append(f"{ready} of {len(self.agents)} agents ready", style=MUTED).append("   ")
+            top.append(f"{engine} voice", style=MUTED).append("   ")
+        top.append(time.strftime("%H:%M"), style=f"bold {TEXT}")
+        self._put("#top-info", top)
+
+        self._render_side(info, color)
+        # Hearing something comes and goes; the keys shouldn't jump around with it.
+        keys = state if state not in ("hearing", "transcribing") else self.state
+        self.query_one(KeyBar).show(keys, self.active is not None, self.muted)
+
+    def _caption(self, state: str, info: dict[str, Any], color: str, now: float) -> Text:
+        if self._caption_until and now > self._caption_until:
+            self._say("")
+        t = Text(justify="center")
+        room = max(20, self.query_one("#caption").size.width) * max(1, self.query_one("#caption").size.height) - 8
+        text = self.caption
+        if text and state == "speaking" and self._said_s:
+            # Light up the words as they are spoken.
+            at = int(len(text) * min(1.0, (now - self._said_at) / self._said_s))
+            at = len(text) if at >= len(text) else text.rfind(" ", 0, at + 1) + 1
+            start = max(0, at - room // 2) if len(text) > room else 0
+            t.append(("…" if start else "") + text[start:at], style=TEXT)
+            t.append(text[at:start + room] + ("…" if len(text) > start + room else ""), style=FAINT)
+        elif text:
+            t.append(text if len(text) <= room else text[: room - 1] + "…", style=MUTED if state in QUIET else TEXT)
+        elif state in ("thinking", "approval") and self.activity:
+            t.append(self.activity[:room], style=MUTED)
         elif state == "idle":
-            label.append("  ·  say ", style=MUTED)
-            wake = (self._info(self.selected).get("wake_words") or [self.selected])[0]
-            label.append(f"“hey {wake}”", style=f"bold {TEXT}")
-        if state == "thinking" and self.thinking_since:
-            label.append(f"  {time.monotonic() - self.thinking_since:4.1f}s", style=MUTED)
-        self.query_one("#stage-label", Static).update(label)
-
-        act = Text(justify="center")
-        if self.activity and state in ("thinking", "approval", "speaking"):
-            act.append("› ", style=f"bold {color}")
-            act.append(self.activity, style=MUTED)
-        self.query_one("#activity", Static).update(act)
-
-        cap = self.caption
-        if len(cap) > 180:
-            cap = "…" + cap[-180:]
-        self.query_one("#caption", Static).update(Text(cap, style=f"italic {TEXT}", justify="center"))
-
-        # Top-right info
-        info = Text(justify="right")
-        n_ok = sum(1 for a in self.agents if a.get("available", True))
-        info.append(f"{n_ok}/{len(self.agents)} agents online", style=MUTED)
-        info.append("   voice ", style=MUTED)
-        info.append(str(self.snapshot.get("tts", "?")), style=TEXT)
-        info.append("   ")
-        info.append(time.strftime("%H:%M"), style=f"bold {TEXT}")
-        self.query_one("#top-info", Static).update(info)
-
-        # Status bar: state chip, mic meter, session
-        bar = Text()
-        chip_bg = color if state not in ("idle", "muted", "offline") else "#374151"
-        bar.append(f" {STATE_LABEL.get(state, state)} ", style=f"bold {BG} on {chip_bg}")
-        bar.append("  mic ", style=MUTED)
-        if self.muted:
-            bar.append("muted", style="bold #ef4444")
-        else:
-            bar.append_text(self._meter(min(1.0, self.level / 0.06), color, 18))
-        sess = (self._info(focus).get("session") or {}).get("session_id")
-        bar.append("   session ", style=MUTED)
-        bar.append((sess[:24] + "…") if sess and len(sess) > 24 else (sess or "new"), style=TEXT)
-        self.query_one("#statusbar", Static).update(bar)
-
-    @staticmethod
-    def _meter(value: float, color: str, width: int) -> Text:
-        parts = " ▏▎▍▌▋▊▉█"
-        total = value * width
-        t = Text()
-        for i in range(width):
-            fill = max(0.0, min(1.0, total - i))
-            ch = parts[int(fill * 8)] if fill < 1 else "█"
-            col = mix("#22c55e", "#ef4444", i / width) if i > width * 0.7 else mix(color, "#22c55e", i / width)
-            t.append(ch if ch != " " else "·", style=col if ch != " " else "#2a3142")
+            if not info.get("available", True):
+                t.append(f"{info.get('label')} isn't installed. ", style=MUTED)
+                t.append(INSTALL.get(info.get("type", ""), ""), style=TEXT)
+            elif self.snapshot.get("mic") is False:
+                t.append("No microphone, so type below. ", style=MUTED)
+            else:
+                t.append("Say ", style=FAINT).append(f"“{wake_phrase(info)}”", style=f"bold {mix(GREY, color, 0.8)}")
+                t.append(" to start a call", style=FAINT)
+        elif state == "listening":
+            t.append("Go ahead, no wake word needed", style=FAINT)
+        elif state == "muted":
+            t.append("I can't hear you. Press F2 to unmute.", style=FAINT)
         return t
 
-    def _bubble(self, ev: dict[str, Any]) -> None:
-        log = self.query_one("#log", RichLog)
-        width = max(30, int((log.size.width or 90) * 0.78))
-        stamp = time.strftime("%H:%M", time.localtime(ev.get("ts", time.time())))
-        text = ev.get("text", "")
-        if ev.get("role") == "user":
-            title = Text.assemble(("You", f"bold {USER}"), (f" → {self._label(ev.get('agent'))}", MUTED))
-            panel = Panel(Text(text, style=TEXT), title=title, title_align="right", subtitle=Text(stamp, style=MUTED),
-                          subtitle_align="right", border_style="#334155", width=min(width, len(text) + 6 if len(text) + 6 > 24 else 24),
-                          padding=(0, 1), style=f"on {PANEL_2}")
-            log.write(Align.right(panel))
+    def _render_side(self, info: dict[str, Any], color: str) -> None:
+        t = Text(no_wrap=True, overflow="ellipsis")
+        t.append("Mic      ", style=FAINT)
+        if self.muted:
+            t.append("muted", style=f"bold {RED}")
+        elif self.snapshot.get("mic") is False:
+            t.append("not found", style=RED)
         else:
-            color = self._color_of(ev.get("agent"))
-            icon = TYPE_ICONS.get(self._info(ev.get("agent")).get("type", ""), "●")
-            secs = f" · {ev['seconds']}s" if ev.get("seconds") is not None else ""
-            title = Text.assemble((f"{icon} {self._label(ev.get('agent'))}", f"bold {color}"))
-            panel = Panel(Text(text, style=TEXT), title=title, title_align="left",
-                          subtitle=Text(f"{stamp}{secs}", style=MUTED), subtitle_align="left",
-                          border_style=mix(PANEL, color, 0.8), width=min(width, max(24, len(text) + 6)),
-                          padding=(0, 1), style=f"on {mix(PANEL, color, 0.07)}")
-            log.write(Align.left(panel))
+            t.append_text(meter(self.level, color, 20))
+        sid = (info.get("session") or {}).get("session_id")
+        t.append("\nSession  ", style=FAINT)
+        t.append((sid if len(sid) <= 20 else sid[:19] + "…") if sid else "new", style=MUTED)
+        self._put("#side-info", t)
 
-    def _system_line(self, message: str, color: str = MUTED, icon: str = "·") -> None:
-        log = self.query_one("#log", RichLog)
-        log.write(Rule(Text(f" {icon} {message} ", style=color), style="#1f2533", characters="─"))
-
+    # ------------------------------------------------------------- approvals
     def close_approval(self, screen: ApprovalScreen) -> None:
         """Close an approval card once. Dismissing a card that is already gone would pop whatever
         screen is on top instead (the voice picker, or the main screen), so check first."""
@@ -798,19 +834,35 @@ class HeyAgentApp(App):
             if self.approval.req.get("id") == ev.get("id"):
                 return
             self.close_approval(self.approval)
-        self.approval = ApprovalScreen(ev, self._color_of(ev.get("agent")))
+        box = self.query_one("#input", MessageBox)
+        typing = time.monotonic() - box.typed_at < TYPING_GUARD_S
+        who = ev.get("agent")
+        self.approval = ApprovalScreen(ev, self._color_of(who), self._info(who), typing=typing)
         self.push_screen(self.approval)
         self.bell()
 
+    def keep_typing(self, event: events.Key) -> None:
+        """Pass a key on to the message box that is behind an approval card."""
+        box = self.screen_stack[0].query_one("#input", MessageBox)
+        if event.key == "backspace":
+            box.action_delete_left()
+        elif event.is_printable and event.character:
+            box.insert_text_at_cursor(event.character)
+
     # ------------------------------------------------------------- selection
     def _apply_selection(self) -> None:
-        for card in self.query(AgentCard):
-            card.set_selected(card.agent_name == self.selected)
-        if self.is_mounted:
-            try:
-                self._render_all()
-            except Exception:
-                pass
+        if not self.is_mounted:
+            return
+        try:
+            self.query_one("#input", Input).placeholder = f"Message {self._label(self.selected)}"
+            self.query_one("#log", ChatView).welcome(self._info(self.selected), self._color_of(self.selected))
+        except NoMatches:
+            return
+        self._render_all()
+
+    @on(AgentClicked)
+    def _agent_clicked(self, event: AgentClicked) -> None:
+        self.select_agent(event.agent)
 
     def select_agent(self, name: str) -> None:
         if name and name != self.selected:
@@ -828,26 +880,40 @@ class HeyAgentApp(App):
     @on(Input.Submitted, "#input")
     def _typed(self, event: Input.Submitted) -> None:
         text = event.value.strip()
+        if text and not self.connected:
+            self.notify("HeyAgent isn't running. Press Ctrl+R to start it.", severity="warning")
+            return  # keep the text
         event.input.value = ""
         if text:
+            box = self.query_one("#input", MessageBox)
+            box.remember(text)
+            box.typed_at = 0.0  # done typing: a question may take the keys at once
             self.send({"cmd": "text", "agent": self.selected, "text": text})
+            self.query_one("#log", ChatView).follow()
 
     # ------------------------------------------------------------- actions
     def action_talk(self) -> None:
         self.send({"cmd": "talk", "agent": self.selected})
 
     def action_stop_speaking(self) -> None:
-        self.send({"cmd": "stop"})
+        # While it talks, silence is enough. While it works, stop the work itself.
+        if self.state == "thinking":
+            self.send({"cmd": "stop", "cancel": True})
+        else:
+            self.send({"cmd": "stop"})
 
     def action_hangup(self) -> None:
-        self.send({"cmd": "hangup"})
+        if self.active is None:
+            self.query_one("#input", Input).action_end()  # what Ctrl+E does in any other text field
+        else:
+            self.send({"cmd": "hangup"})
 
     def action_mute(self) -> None:
         self.send({"cmd": "mute", "value": not self.muted})
 
     def action_new_session(self) -> None:
         self.send({"cmd": "new_session", "agent": self.selected})
-        self.notify(f"Next message to {self._label(self.selected)} starts a fresh session", title="New session")
+        self.notify(f"Your next message to {self._label(self.selected)} starts fresh", title="New session")
 
     def action_prev_agent(self) -> None:
         self._cycle(-1)
@@ -855,34 +921,82 @@ class HeyAgentApp(App):
     def action_next_agent(self) -> None:
         self._cycle(1)
 
+    def action_scroll_chat(self, direction: int) -> None:
+        if len(self.screen_stack) > 1:
+            return
+        chat = self.query_one("#log", ChatView)
+        (chat.scroll_page_up if direction < 0 else chat.scroll_page_down)()
+
+    def action_help(self) -> None:
+        if isinstance(self.screen, HelpScreen):
+            return
+        info = self._info(self.selected)
+        sid = (info.get("session") or {}).get("session_id")
+        resume = {"claude-code": "claude --resume {}", "codex": "codex resume {}", "gemini": "gemini --resume {}",
+                  "opencode": "opencode --session {}"}.get(info.get("type", ""))
+        self.push_screen(HelpScreen(resume.format(sid) if resume and sid else None))
+
     def action_voices(self) -> None:
         voices = self.snapshot.get("voices") or {}
         if not voices:
-            self.notify("This voice engine has no voice list", severity="warning")
+            self.notify("This voice engine has no voices to choose from", severity="warning")
             return
+        if isinstance(self.screen, VoiceScreen):
+            return
+        used: dict[str, list[tuple[dict[str, Any], str]]] = {}
+        for i, a in enumerate(self.agents):
+            used.setdefault(a.get("voice") or "", []).append((a, agent_color(a, i)))
         info = self._info(self.selected)
         self.push_screen(VoiceScreen(voices, self.selected, info.get("label", self.selected), info.get("voice"),
-                                     self._color_of(self.selected)))
+                                     self._color_of(self.selected), str(self.snapshot.get("tts") or ""), used))
+
+    def action_reconnect(self) -> None:
+        if self.connected or self._start is None:
+            return
+        self._say("Starting HeyAgent…")
+
+        def start() -> None:
+            try:
+                self._start()  # type: ignore[misc]
+            except Exception as e:
+                self.call_from_thread(self._say, str(e))
+
+        threading.Thread(target=start, daemon=True).start()
 
     def action_shutdown(self) -> None:
+        box = self.query_one("#input", Input)
+        if getattr(box, "selected_text", ""):
+            box.action_cut()  # what Ctrl+X does in any other text field
+            return
+        if time.monotonic() - self._stop_asked > 3:
+            self._stop_asked = time.monotonic()
+            self.notify("Press Ctrl+X again to stop HeyAgent. It won't hear “hey” anymore until you start it.",
+                        title="Stop HeyAgent?", timeout=3)
+            return
+        self._leaving = True
         self.send({"cmd": "shutdown"})
+        self.exit()
+
+    async def action_quit(self) -> None:
+        self._leaving = True
         self.exit()
 
 
 def run_tui(cfg_path: str | None = None, start: bool = True) -> int:
+    from heyagent.daemon import ensure_current, running_version
+
     if not daemon_running() and not start:
         print("HeyAgent is not running. Start it with `heyagent start`.")
         return 1
     if start:
-        from heyagent.daemon import ensure_current, running_version
-
         if running_version() is None:
             print("Starting HeyAgent in the background...")
         # Also replaces a daemon left running from before an update, which would still run old code.
         ensure_current(cfg_path)
     client = ControlClient()
+    app = HeyAgentApp(client, connect=ControlClient, start=lambda: ensure_current(cfg_path, log=lambda _m: None))
     try:
-        HeyAgentApp(client).run()
+        app.run()
     finally:
-        client.close()
+        app.client.close()
     return 0

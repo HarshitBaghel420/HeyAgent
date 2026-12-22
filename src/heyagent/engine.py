@@ -274,7 +274,7 @@ class Engine:
         elif c == "stop":
             self._hush()
             if cmd.get("cancel") and self._turn_agent:
-                self._queue.clear()
+                self._forget_queued()
                 self._turn_agent.cancel()
         elif c == "hangup":
             turn = self._turn_agent
@@ -498,7 +498,7 @@ class Engine:
     def _end_conversation(self, say_bye: bool = True) -> None:
         if self.active is None:
             return
-        self._queue.clear()
+        self._forget_queued()
         self._hush()  # hanging up means silence, also when it was in the middle of a long answer
         if say_bye:
             self.speaker.say(pick(GOODBYES))
@@ -525,6 +525,12 @@ class Engine:
         self._turn_thread = threading.Thread(target=self._run_turn, args=(agent, text, self._turn_seq), daemon=True,
                                              name="agent-turn")
         self._turn_thread.start()
+
+    def _forget_queued(self) -> None:
+        """Stopping and hanging up also cover what was still waiting to be sent."""
+        for name in dict.fromkeys(agent for agent, _ in self._queue):
+            self.bus.emit("dequeued", agent=name, count=sum(a == name for a, _ in self._queue), dropped=True)
+        self._queue.clear()
 
     def _send_queued(self) -> None:
         """Send what was said while the last turn ran: everything for the first agent in line, in one go."""

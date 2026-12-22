@@ -202,6 +202,7 @@ def test_hanging_up_stops_the_voice_and_drops_queued_messages(engine):
     engine.active, engine._turn_seq, engine._queue = "claude", 3, [("claude", "and then")]
     engine._handle_command({"cmd": "hangup"})
     assert stops and engine._hushed_turn == 3 and not engine._queue and engine.active is None
+    assert kinds(engine, "dequeued")[0]["dropped"] is True
 
 
 def test_switching_agents_silences_the_one_you_leave(engine):
