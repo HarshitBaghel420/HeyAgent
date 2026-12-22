@@ -69,7 +69,7 @@ The first run downloads the speech models once (Whisper `small.en`, about 250 MB
 
 ### The TUI
 
-The HeyAgent cloud shows what is going on (sleeping, listening, hearing you, thinking, speaking) in the color and with the icon of the agent you're talking to. Your voice runs into it and the agent's voice runs out of it, and the caption lights up word by word as it is spoken. Next to it are your agents with their wake phrase and voice, and below it the conversation, with every step the agent takes. It fits any window from 60 columns up, and you can click agents, keys and answers with the mouse.
+The HeyAgent bubble shows what is going on (sleeping, listening, hearing you, thinking, speaking) in the color and with the icon of the agent you're talking to. Your voice runs into it and the agent's voice runs out of it, and the caption lights up word by word as it is spoken. Next to it are your agents with their wake phrase and voice, and below it the conversation, with every step the agent takes. It fits any window from 60 columns up, and you can click agents, keys and answers with the mouse.
 
 | Working on it | Voice picker |
 |---|---|
@@ -89,6 +89,7 @@ The HeyAgent cloud shows what is going on (sleeping, listening, hearing you, thi
 | `Ctrl+E` | End the call |
 | `Ctrl+O` | Pick a voice for the selected agent (Enter previews, S saves) |
 | `Ctrl+N` | Start a fresh session for the selected agent |
+| `Ctrl+B` | Open the floating bubble, or close it |
 | `F2` | Mute the microphone |
 | `↑` / `↓` | Bring back what you typed before |
 | `PageUp` / `PageDown` | Scroll the conversation |
@@ -101,7 +102,7 @@ You can also type in the box at the bottom; the reply is still spoken.
 
 ## The floating bubble
 
-A small cloud that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk and runs a light around its outline while thinking. It opens up when there is something to read: what it heard, what the agent is doing, what it says (word by word, along with the voice), what went wrong, or a question that needs your OK, with Allow / Always / Deny buttons and a border that runs down with the time to answer.
+A small round bubble that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk and runs a light around its outline while thinking. It opens up when there is something to read: what it heard, what the agent is doing, what it says (word by word, along with the voice), what went wrong, or a question that needs your OK, with Allow / Always / Deny buttons and a border that runs down with the time to answer.
 
 ![The floating bubble](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/bubble.png)
 
@@ -109,6 +110,8 @@ A small cloud that floats at the top of your screen, on top of every app, in the
 pip install -U "hey-agent[bubble]"
 heyagent bubble --detach
 ```
+
+Or press `Ctrl+B` in the HeyAgent window: it opens the bubble, and closes it again. The bubble stays when you close the window.
 
 | Do this | What happens |
 |---|---|

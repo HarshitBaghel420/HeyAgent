@@ -160,7 +160,7 @@ def _cell(top: int, bottom: int) -> Style:
 
 
 class StageView(Widget):
-    """The cloud with the voices running through it. See heyagent/stage.py for the drawing."""
+    """The bubble with the voices running through it. See heyagent/stage.py for the drawing."""
 
     DEFAULT_CSS = "StageView { height: 9; width: 1fr; }"
 
@@ -616,8 +616,9 @@ class KeyBar(Horizontal):
         ("^R", "Start it", "reconnect", {"offline"}),
         ("F2", "Mute", "mute", None),
         ("^O", "Voices", "voices", None),
-        ("^↑↓", "Switch agent", "next_agent", {"idle", "listening", "muted"}),
-        ("^N", "New session", "new_session", {"idle", "listening", "muted"}),
+        ("^↑↓", "Switch", "next_agent", {"idle", "listening", "muted"}),
+        ("^N", "New chat", "new_session", {"idle", "listening", "muted"}),
+        ("^B", "Bubble", "bubble", None),
         ("F1", "Help", "help", None),
         ("^Q", "Close", "quit", None),
     ]

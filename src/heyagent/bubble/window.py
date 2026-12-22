@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import signal
 import sys
 import threading
@@ -13,11 +14,12 @@ from typing import Any
 
 from PySide6.QtCore import QByteArray, QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QColor, QConicalGradient, QCursor, QFont, QFontMetrics, QGuiApplication, QIcon,
-                           QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
+                           QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QScreen)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from heyagent import paths
+from heyagent.bubble import close_requested
 from heyagent.bubble import hotkey as hk
 from heyagent.bubble.icons import svg
 from heyagent.bubble.model import RED, BubbleModel, Pill
@@ -25,13 +27,13 @@ from heyagent.control import ControlClient
 
 FPS = 60  # while something moves quickly
 IDLE_FPS = 20  # sleeping / muted / offline: only a slow breath, so spare the CPU for speech
-GLOW = 34  # transparent margin around the cloud, for its glow and rings
+GLOW = 34  # transparent margin around the bubble, for its glow and rings
 EDGE = 8  # the opened bubble keeps this far from the sides of the screen
 CARD = "#0c0f16"
 BRIGHT, DIM = "#f3f4f6", "#828ba0"
 
 # The opened bubble. All in pixels.
-HEAD = 65  # room for the cloud, left of the text
+HEAD = 65  # room for the round part, left of the text
 LINE = 19
 PILL_H = 60  # with one line of text; every further line adds LINE
 TEXT_MAX = 330
@@ -81,41 +83,10 @@ def mix(a: str, b: str, t: float) -> str:
     return QColor(int(r), int(g), int(bl)).name()
 
 
-# The cloud, in a 64 x 48 design grid: three puffs on a flat base (same shape as the design mockup).
-_PUFFS = ((17.0, 29.5, 12.5), (35.0, 21.5, 14.5), (48.0, 31.0, 11.0))
-_BASE = (17.0, 29.0, 31.0, 13.0)  # x, y, w, h
-_CLOUD_CENTER = (32.5, 25.0)
-_CLOUD_W = 56.0
-
-
-_PATHS: dict[float, QPainterPath] = {}
-
-
-def cloud_path(center: QPointF, r: float) -> QPainterPath:
-    """A cloud about 2.6 r wide and 1.6 r tall, centered on `center`.
-
-    Uniting the puffs is the slow part of a frame, so each size is built once and moved into place.
-    """
-    key = round(r * 4) / 4
-    path = _PATHS.get(key)
-    if path is None:
-        if len(_PATHS) > 600:
-            _PATHS.clear()
-        path = _PATHS[key] = _build_cloud(key)
-    return path.translated(center.x(), center.y())
-
-
-def _build_cloud(r: float) -> QPainterPath:
-    k = (2.6 * r) / _CLOUD_W
-    ox, oy = -_CLOUD_CENTER[0] * k, -_CLOUD_CENTER[1] * k
-    bx, by, bw, bh = _BASE
+def orb_path(center: QPointF, r: float) -> QPainterPath:
     path = QPainterPath()
-    path.addRoundedRect(QRectF(ox + bx * k, oy + by * k, bw * k, bh * k), 2 * k, 2 * k)
-    for x, y, pr in _PUFFS:  # union one puff at a time: overlaps in one path would leave holes
-        puff = QPainterPath()
-        puff.addEllipse(QPointF(ox + x * k, oy + y * k), pr * k, pr * k)
-        path = path.united(puff)
-    return path.simplified()
+    path.addEllipse(center, r, r)
+    return path
 
 
 def _soft(path: QPainterPath, size: tuple[int, int], reach: float) -> QImage:
@@ -154,7 +125,7 @@ def _tinted(mask: QImage, color: str, alpha: float) -> QImage:
     return out
 
 
-_GLOW_R = 40.0  # the size the cloud's glow is made at; it is scaled from there
+_GLOW_R = 40.0  # the size the bubble's glow is made at; it is scaled from there
 _GLOW_REACH = 23.0
 _SHADE = 16  # how far the pill's shadow reaches
 _CORNER = 32
@@ -164,9 +135,8 @@ class _Glows:
     """The soft parts of the picture, made once: blurring them for every frame would be too slow."""
 
     def __init__(self) -> None:
-        w, h = round(2.6 * _GLOW_R + 2 * _GLOW_REACH + 12), round(1.7 * _GLOW_R + 2 * _GLOW_REACH + 12)
-        self.cloud_size = (w, h)
-        self.cloud = _soft(cloud_path(QPointF(w / 2, h / 2), _GLOW_R), (w, h), _GLOW_REACH)
+        self.orb_side = side = round(2 * (_GLOW_R + _GLOW_REACH) + 4)
+        self.orb = _soft(orb_path(QPointF(side / 2, side / 2), _GLOW_R), (side, side), _GLOW_REACH)
         side = 2 * (_SHADE + _CORNER) + 2
         path = QPainterPath()
         path.addRoundedRect(QRectF(_SHADE, _SHADE, side - 2 * _SHADE, side - 2 * _SHADE), 30, 30)
@@ -174,15 +144,14 @@ class _Glows:
         self.side = side
         self._colored: dict[str, QImage] = {}
 
-    def draw_cloud(self, p: QPainter, c: QPointF, r: float, color: str, alpha: float, spread: float = 1.0) -> None:
+    def draw_orb(self, p: QPainter, c: QPointF, r: float, color: str, alpha: float, spread: float = 1.0) -> None:
         if color not in self._colored:
             if len(self._colored) > 60:  # the color slides from one agent's to the next
                 self._colored.clear()
-            self._colored[color] = _tinted(self.cloud, color, 1.0)
-        k = r / _GLOW_R * spread
-        w, h = self.cloud_size[0] * k, self.cloud_size[1] * k
+            self._colored[color] = _tinted(self.orb, color, 1.0)
+        side = self.orb_side * r / _GLOW_R * spread
         p.setOpacity(max(0.0, min(1.0, alpha)))
-        p.drawImage(QRectF(c.x() - w / 2, c.y() - h / 2, w, h), self._colored[color])
+        p.drawImage(QRectF(c.x() - side / 2, c.y() - side / 2, side, side), self._colored[color])
         p.setOpacity(1.0)
 
     def draw_pill(self, p: QPainter, at: QRectF, alpha: float) -> None:
@@ -224,6 +193,35 @@ def approach(cur: float, target: float, rate: float, dt: float) -> float:
     return target + (cur - target) * math.exp(-rate * dt)
 
 
+def pass_clicks(widget: QWidget, through: bool) -> None:
+    """Let the mouse reach what is below this window, or not."""
+    if sys.platform != "win32":
+        if widget.windowHandle() is not None:
+            widget.windowHandle().setFlag(Qt.WindowType.WindowTransparentForInput, through)
+        return
+    # Qt's own way rebuilds the window's style here, which can make it flash. This is the one bit of it.
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    get, put = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
+    get.argtypes, get.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_ssize_t
+    put.argtypes, put.restype = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t], ctypes.c_ssize_t
+    exstyle, transparent = -20, 0x20
+    hwnd = int(widget.winId())
+    style = get(hwnd, exstyle)
+    put(hwnd, exstyle, style | transparent if through else style & ~transparent)
+
+
+def clicked_since_last_asked() -> bool:
+    """Windows: was a mouse button pressed anywhere, also in other apps?"""
+    if sys.platform != "win32":
+        return False  # there, an open menu gets every click itself
+    import ctypes
+
+    down = [ctypes.windll.user32.GetAsyncKeyState(key) & 0x8001 for key in (0x01, 0x02)]
+    return any(down)
+
+
 class _Bridge(QObject):
     event = Signal(dict)
     connected = Signal(dict)
@@ -253,7 +251,7 @@ class DaemonLink:
             try:
                 for ev in client.events():
                     self.bridge.event.emit(ev)
-            except OSError:
+            except (OSError, ValueError):  # ValueError: closed while reading
                 pass
             with self._lock:
                 self.client = None
@@ -328,14 +326,14 @@ class Bubble(QWidget):
 
         self._t0 = time.monotonic()
         self._last = self._t0
-        self._expand = 0.0  # 0 = cloud, 1 = opened
+        self._expand = 0.0  # 0 = round, 1 = opened
         self._w, self._h = float(self.S), float(PILL_H)  # the opened bubble's size right now
         self._held = (0.0, 0.0)  # the size the window keeps while it changes
         self._fresh = 1.0  # fades in new text
         self._scroll = 0.0  # which line of a long caption is on top
         self._level = self._voice = 0.0
         self._strip = 0.0
-        self._over = 0.0  # the mouse is on the cloud
+        self._over = 0.0  # the mouse is on the bubble
         self._color = QColor("#7c8aa5")
         self._tint = QColor("#7c8aa5")
         self._page: _Page | None = None  # also while it closes
@@ -344,7 +342,7 @@ class Bubble(QWidget):
         self._buttons: dict[str, QRectF] = {}
         self._agents_at: dict[str, QRectF] = {}
         self._strip_at = QRectF()
-        self._row = QPointF()  # the cloud's place in the window when closed
+        self._row = QPointF()  # the bubble's place in the window when closed
         self._pill_at = QRectF()
         self._up = False  # opens upwards, near the bottom of the screen
 
@@ -360,6 +358,11 @@ class Bubble(QWidget):
         # Wayland doesn't tell a window where the mouse is outside of it. Elsewhere asking is safer than
         # waiting for events: a window that never takes the focus doesn't get them on every system.
         self._ask_mouse = not QGuiApplication.platformName().startswith("wayland")
+        # Under Wayland's X11 layer the mouse is only known while it is over one of our windows, so a
+        # window that lets it through would never hear of it again.
+        self._can_pass_clicks = self._ask_mouse and not os.environ.get("WAYLAND_DISPLAY")
+        self._through = False
+        self._menu: QMenu | None = None
         self._anchor = self._load_anchor()
 
         self.title_font = QFont()
@@ -389,6 +392,10 @@ class Bubble(QWidget):
         app = QGuiApplication.instance()
         app.screenRemoved.connect(self._keep_on_screen)
         app.primaryScreenChanged.connect(self._keep_on_screen)
+        app.screenAdded.connect(self._watch_screen)
+        for screen in app.screens():
+            self._watch_screen(screen)
+        self._keep_on_screen()
         self._place()
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -430,7 +437,10 @@ class Bubble(QWidget):
         try:
             data = json.loads(_position_file().read_text(encoding="utf-8"))
             p = QPoint(int(data["x"]), int(data["y"]))
-            if any(s.availableGeometry().contains(p) for s in QGuiApplication.screens()):
+            # The middle of the bubble: its top may be a little above the screen when it was dragged
+            # all the way up, and that used to count as a place that is gone.
+            middle = p + QPoint(0, 6 + self.S // 2)
+            if any(s.availableGeometry().contains(middle) for s in QGuiApplication.screens()):
                 return p
         except (OSError, ValueError, KeyError, TypeError):
             pass
@@ -450,9 +460,13 @@ class Bubble(QWidget):
         screen = QGuiApplication.screenAt(middle) or QGuiApplication.screenAt(self._anchor) or QGuiApplication.primaryScreen()
         return screen.availableGeometry()
 
+    def _watch_screen(self, screen: QScreen) -> None:
+        """A new resolution, scaling or taskbar can leave the bubble outside of what you see."""
+        screen.availableGeometryChanged.connect(self._keep_on_screen)
+
     def _keep_on_screen(self, *_args) -> None:  # noqa: ANN002
-        """Never leave the cloud where nobody can reach it."""
-        geo, half = self._screen(), int(self.S * 0.65)
+        """Never leave the bubble where nobody can reach it."""
+        geo, half = self._screen(), self.S // 2 + 4
         self._anchor = QPoint(max(geo.left() + half, min(geo.right() - half, self._anchor.x())),
                               max(geo.top() - 6, min(geo.bottom() - self.S - 6, self._anchor.y())))
 
@@ -471,11 +485,11 @@ class Bubble(QWidget):
         opened = self._page is not None
         w, h = (max(self._w, self._page.w), max(self._h, self._page.h)) if opened else (row, row)
         self._held = (max(self._held[0], w), max(self._held[1], h)) if opened else (row, row)
-        inner_w, inner_h = max(self._held[0], row * 1.34), max(self._held[1], row)
+        inner_w, inner_h = max(self._held[0], row), max(self._held[1], row)
         below = STRIP_H + 8 if self._strip > 0.01 or self._strip_wanted() else 0
         if below:
             inner_w = max(inner_w, self._strip_width())
-        middle = self._anchor.y() + 6 + row / 2  # of the cloud
+        middle = self._anchor.y() + 6 + row / 2  # of the round part
         if not self._dragging:
             self._up = opened and middle - PILL_H / 2 + inner_h + STRIP_H + 8 > geo.bottom()
         above, under = max(row, PILL_H) / 2, max(row, PILL_H) / 2 + inner_h - row + below
@@ -497,18 +511,19 @@ class Bubble(QWidget):
 
     def _strip_wanted(self) -> bool:
         m = self.model
-        return m.strip_visible() or (self._hover and len(m.agents) > 1 and not m.approval)
+        return m.connected and (m.strip_visible() or (self._hover and len(m.agents) > 1 and not m.approval))
 
     # ------------------------------------------------------------------ the mouse
     def _hit(self, pos: QPointF | None) -> str:
-        """What is at this place: "pill", "cloud", "strip" or nothing. The glow doesn't count."""
+        """What is at this place: "pill", "orb", "strip" or nothing. The glow doesn't count."""
         if pos is None:
             return ""
         if self._strip > 0.3 and self._strip_at.adjusted(0, -8, 0, 8).contains(pos):
             return "strip"
         if self._expand > 0.4:
             return "pill" if self._pill_at.contains(pos) else ""
-        return "cloud" if cloud_path(self._row, self.S / 2 * 1.08).contains(pos) else ""
+        away = pos - self._row
+        return "orb" if math.hypot(away.x(), away.y()) <= self.S / 2 * 1.08 else ""
 
     def _watch_mouse(self, now: float) -> None:
         if self._ask_mouse:
@@ -516,7 +531,9 @@ class Bubble(QWidget):
             if self._mouse is None or (pos - self._mouse).manhattanLength() > 1:
                 self._moved_at = now
             self._mouse = pos
-        on = bool(self._hit(self._mouse)) and not self._dragging and not self._menu_open
+        hit = bool(self._hit(self._mouse))
+        self._let_clicks_through(not hit and self._press is None and not self._menu_open)
+        on = hit and not self._dragging and not self._menu_open
         if on:
             self._off_since = 0.0
             self._on_since = self._on_since or now
@@ -534,6 +551,22 @@ class Bubble(QWidget):
         if self.cursor().shape() != shape:
             self.setCursor(shape)
 
+    def _let_clicks_through(self, through: bool) -> None:
+        """Only the bubble itself takes clicks. The window around it is bigger, for the glow and for
+        opening up, and would otherwise swallow clicks meant for the app below."""
+        if through == self._through or not self._can_pass_clicks or self.windowHandle() is None:
+            return
+        self._through = through
+        pass_clicks(self, through)
+
+    def resizeEvent(self, ev) -> None:  # noqa: ANN001
+        super().resizeEvent(ev)
+        if QGuiApplication.platformName() == "xcb" and self._can_pass_clicks and not self._through:
+            # On X11 Qt lets clicks in for the size the window has at that moment. Say it again for the
+            # new size, or the far end of the opened bubble can't be clicked.
+            pass_clicks(self, True)
+            pass_clicks(self, False)
+
     def _under(self, places: dict[str, QRectF]) -> str:
         """The button under the mouse."""
         return next((k for k, at in places.items() if self._mouse is not None and at.contains(self._mouse)), "")
@@ -548,6 +581,8 @@ class Bubble(QWidget):
         self._last = now
         m = self.model
         self._watch_mouse(now)
+        if self._menu is not None and clicked_since_last_asked() and not self._menu.geometry().contains(QCursor.pos()):
+            self._menu.close()  # Windows doesn't tell an app without the focus about clicks elsewhere
 
         pill = m.pill(self._hover, now)
         if pill is not None and pill.kind == "hover" and self._starting:
@@ -575,7 +610,7 @@ class Bubble(QWidget):
         self._level = approach(self._level, min(1.0, m.level / 0.06), 14, dt)
         self._voice = approach(self._voice, min(1.0, m.voice / 0.1), 18, dt)
         self._strip = approach(self._strip, 1.0 if self._strip_wanted() else 0.0, 12, dt)
-        self._over = approach(self._over, 1.0 if self._hit(self._mouse) == "cloud" else 0.0, 14, dt)
+        self._over = approach(self._over, 1.0 if self._hit(self._mouse) == "orb" else 0.0, 14, dt)
         if page is not None and page.pill.kind == "speaking":
             line = self._line_at(page, m.spoken(now))[0]
             self._scroll = approach(self._scroll, max(0, min(len(page.lines) - page.rows, line)), 7, dt)
@@ -616,27 +651,19 @@ class Bubble(QWidget):
         self._icon(name, ink).render(p, QRectF(c.x() - size / 2, c.y() - size / 2, size, size))
         p.setOpacity(1.0)
 
-    def _cloud(self, p: QPainter, center: QPointF, r: float, color: QColor, alpha: float, icon: str) -> None:
+    def _orb(self, p: QPainter, center: QPointF, r: float, color: QColor, alpha: float, icon: str) -> None:
         base = color.name()
-        path = cloud_path(center, r)
-        g = QRadialGradient(QPointF(center.x() - r * 0.35, center.y() - r * 0.8), r * 2.3)
-        g.setColorAt(0.0, qcolor(mix(base, "#ffffff", 0.42), alpha))
-        g.setColorAt(0.45, qcolor(base, alpha))
-        g.setColorAt(1.0, qcolor(mix(base, "#0b1020", 0.42), alpha))
-        rim = QLinearGradient(center.x(), center.y() - r * 0.85, center.x(), center.y() + r * 0.85)
-        rim.setColorAt(0.0, QColor(255, 255, 255, int(150 * alpha)))
-        rim.setColorAt(0.7, QColor(255, 255, 255, int(26 * alpha)))
+        g = QRadialGradient(QPointF(center.x() - r * 0.32, center.y() - r * 0.44), r * 1.55)
+        g.setColorAt(0.0, qcolor(mix(base, "#ffffff", 0.40), alpha))
+        g.setColorAt(0.5, qcolor(base, alpha))
+        g.setColorAt(1.0, qcolor(mix(base, "#0b1020", 0.38), alpha))
+        rim = QLinearGradient(center.x(), center.y() - r, center.x(), center.y() + r)  # light from above
+        rim.setColorAt(0.0, QColor(255, 255, 255, int(140 * alpha)))
+        rim.setColorAt(0.7, QColor(255, 255, 255, int(28 * alpha)))
         p.setPen(QPen(rim, 1.2))
         p.setBrush(g)
-        p.drawPath(path)
-        shine = QLinearGradient(center.x(), center.y() - r * 0.85, center.x(), center.y() + r * 0.1)  # light from above
-        shine.setColorAt(0.0, QColor(255, 255, 255, int(64 * alpha)))
-        shine.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(shine)
-        p.drawPath(path)
-        # The icon sits on the cloud's body, under the big puff.
-        self._put_icon(p, icon, "#ffffff", QPointF(center.x(), center.y() + r * 0.22), r * 0.8)
+        p.drawEllipse(center, r, r)
+        self._put_icon(p, icon, "#ffffff", center, r * 0.95)
 
     def paintEvent(self, _event) -> None:  # noqa: ANN001
         p = QPainter(self)
@@ -654,7 +681,7 @@ class Bubble(QWidget):
         e, r, pill = self._expand, self.S / 2, self._pill_at
         idle = state in ("idle", "muted", "offline")
 
-        # The pill grows out of the cloud, and the cloud moves to its left end.
+        # The pill grows out of the bubble, which moves to its left end.
         breathe = 1 + (0.03 * math.sin(t * 2.0) if state == "idle" else 0) + 0.06 * self._over
         if state == "speaking":
             breathe += 0.10 * self._voice
@@ -664,27 +691,27 @@ class Bubble(QWidget):
 
         if e < 0.98:
             # A shadow, so it also stands out on a light window, then the glow.
-            self._glows.draw_cloud(p, QPointF(orb.x(), orb.y() + 3), orb_r, "#000000", 0.30 * (1 - e), 0.86)
+            self._glows.draw_orb(p, QPointF(orb.x(), orb.y() + 3), orb_r, "#000000", 0.30 * (1 - e), 0.86)
             loud = self._level if state == "hearing" else self._voice if state == "speaking" else 0.0
-            self._glows.draw_cloud(p, orb, orb_r, name, (0.3 if idle else 0.6 + 0.15 * loud) * (1 - e),
+            self._glows.draw_orb(p, orb, orb_r, name, (0.3 if idle else 0.6 + 0.15 * loud) * (1 - e),
                                    0.94 if idle else 1.0 + 0.14 * loud)
         if e > 0.02:
             self._draw_pill(p, pill, e)
 
-        # Listening / hearing: cloud outlines pulse out, further when you are louder.
+        # Listening / hearing: rings pulse out, further when you are louder.
         if state in ("listening", "hearing") and e < 0.5:
             for i in range(2):
                 ph = ((t / (1.2 if state == "hearing" else 1.9)) + i * 0.5) % 1.0
                 far = 1 + (0.42 + 0.3 * (self._level if state == "hearing" else 0)) * ph
                 p.setPen(QPen(qcolor(name, 0.75 * (1 - ph) * (1 - 2 * e)), 2.0))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawPath(cloud_path(orb, min(orb_r * far, (r * 1.3 + GLOW - 3) / 1.3)))
+                ring = min(orb_r * far, r + GLOW - 3)
+                p.drawEllipse(orb, ring, ring)
 
-        self._cloud(p, orb, orb_r, color, 0.8 if idle else 1.0, m.icon())
+        self._orb(p, orb, orb_r, color, 0.8 if idle else 1.0, m.icon())
 
         # Working: a light runs around the edge.
         if state in ("thinking", "transcribing"):
-            edge = cloud_path(orb, orb_r + 1.5)
             for turn, wide, strong in ((0.0, 5.5, 0.35), (0.0, 2.4, 1.0), (180.0, 2.0, 0.55)):
                 cg = QConicalGradient(orb, (-(t * 230) + turn) % 360)
                 cg.setColorAt(0.0, QColor(255, 255, 255, int(255 * strong)))
@@ -694,10 +721,10 @@ class Bubble(QWidget):
                 cg.setColorAt(1.0, QColor(255, 255, 255, int(255 * strong)))
                 p.setPen(QPen(cg, wide * (1 - 0.3 * e)))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawPath(edge)
+                p.drawEllipse(orb, orb_r + 2, orb_r + 2)
 
         if m.muted and m.connected:
-            c, br = QPointF(orb.x() + orb_r * 0.95, orb.y() + orb_r * 0.52), max(7.0, orb_r * 0.34)
+            c, br = QPointF(orb.x() + orb_r * 0.72, orb.y() + orb_r * 0.72), max(7.0, orb_r * 0.34)
             p.setPen(QPen(QColor(12, 15, 22, 235), 2))
             p.setBrush(QColor("#ef4444"))
             p.drawEllipse(c, br, br)
@@ -737,7 +764,7 @@ class Bubble(QWidget):
         self._glows.draw_pill(p, pill.translated(0, 4), 0.42 * e)
         left = self.model.time_left() if self._page is not None and self._page.card else None
         p.setPen(QPen(qcolor(tint, (0.25 if left is not None else 0.5) * e), 1.4))
-        body = QLinearGradient(pill.left(), 0, pill.right(), 0)  # a little of the agent's color behind the cloud
+        body = QLinearGradient(pill.left(), 0, pill.right(), 0)  # a little of the agent's color behind the icon
         body.setColorAt(0.0, qcolor(mix(CARD, tint, 0.24), 0.96 * e))
         body.setColorAt(min(1.0, 190 / max(1.0, pill.width())), qcolor(CARD, 0.96 * e))
         p.setBrush(body)
@@ -906,6 +933,9 @@ class Bubble(QWidget):
         self._mouse, self._moved_at = ev.position(), time.monotonic()
         if self._press is None:
             return
+        if not ev.buttons() & Qt.MouseButton.LeftButton:  # let go where we couldn't see it
+            self._drop()
+            return
         delta = ev.globalPosition().toPoint() - self._press
         if not self._dragging and delta.manhattanLength() > 5:
             self._dragging = True
@@ -920,14 +950,18 @@ class Bubble(QWidget):
     def mouseReleaseEvent(self, ev) -> None:  # noqa: ANN001
         if ev.button() != Qt.MouseButton.LeftButton or self._press is None:
             return
-        self._press = None
-        if self._dragging:
-            self._dragging = False
-            self._keep_on_screen()
-            self._save_anchor()
+        if self._drop():
             return
         self._mouse = ev.position()
         self._click()
+
+    def _drop(self) -> bool:
+        """The mouse button is up again. True if that ends a drag."""
+        dragged, self._press, self._dragging = self._dragging, None, False
+        if dragged:
+            self._keep_on_screen()
+            self._save_anchor()
+        return dragged
 
     def _click(self) -> None:
         m, where = self.model, self._hit(self._mouse)
@@ -955,18 +989,20 @@ class Bubble(QWidget):
             self._wheel, self._turned_at = 0, now
 
     def contextMenuEvent(self, ev) -> None:  # noqa: ANN001
+        if not self._hit(QPointF(ev.pos())):
+            return
         m = self.model
         menu = QMenu(self)
         menu.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         menu.setWindowFlag(Qt.WindowType.NoDropShadowWindowHint)
         menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         menu.setStyleSheet(MENU_STYLE)
-        for a in m.agents:
+        for a in m.agents if m.connected else ():
             act = QAction(a.get("label") or a["name"], menu, checkable=True)
             act.setChecked(a["name"] == m.focus)
             act.triggered.connect(lambda _=False, n=a["name"]: self.link.send(m.pick(n)))
             menu.addAction(act)
-        if m.agents:
+        if m.agents and m.connected:
             menu.addSeparator()
         if m.connected:
             names = {"mute": "Mute", "unmute": "Unmute", "stop": "Stop", "hangup": "End call"}
@@ -978,24 +1014,30 @@ class Bubble(QWidget):
             menu.addAction("Start HeyAgent", self._start_daemon)
             menu.addSeparator()
         menu.addAction("Close bubble", QApplication.quit)
-        self._menu_open = True
+        self._menu_open, self._menu = True, menu
+        clicked_since_last_asked()  # forget the click that opens it
         try:
             menu.exec(ev.globalPos())
         finally:
-            self._menu_open = False
-            self._press = None
+            self._menu_open, self._menu = False, None
+            self._press, self._dragging = None, False
+            menu.deleteLater()
 
     def closeEvent(self, ev) -> None:  # noqa: ANN001
+        self.timer.stop()
         self.keys.stop()
         self.link.close()
         super().closeEvent(ev)
+        # Qt doesn't count a window without a taskbar button as the app's last one. Without this, the
+        # bubble lived on unseen after its window was closed, and no new one could be opened.
+        QApplication.quit()
 
     def app_icon(self, size: int = 128) -> QIcon:
         pm = QPixmap(size, size)
         pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._cloud(p, QPointF(size / 2, size / 2), size / 2.75, QColor("#e07a5f"), 1.0, "claude")
+        self._orb(p, QPointF(size / 2, size / 2), size / 2.15, QColor("#e07a5f"), 1.0, "claude")
         p.end()
         return QIcon(pm)
 
@@ -1003,13 +1045,18 @@ class Bubble(QWidget):
 def run_bubble(cfg: dict[str, Any], start: Callable[[], Any] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("HeyAgent")
-    app.setQuitOnLastWindowClosed(True)
+    app.setQuitOnLastWindowClosed(False)  # closing a menu is not the end; closeEvent quits
     bubble = Bubble(cfg, start)
     app.setWindowIcon(bubble.app_icon())
     bubble.show()
     # Ctrl+C in the terminal: quit cleanly. Python's default handler would raise KeyboardInterrupt
     # inside whatever Qt callback runs next (the animation timer), which printed an error.
     signal.signal(signal.SIGINT, lambda *_: app.quit())
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    asked = QTimer(bubble)  # somebody pressed the key again, see bubble.close()
+    asked.timeout.connect(lambda: app.quit() if close_requested() else None)
+    asked.start(150)
     code = app.exec()
     bubble.keys.stop()
     bubble.link.close()

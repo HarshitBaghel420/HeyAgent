@@ -84,6 +84,7 @@ class BubbleModel:
         self.spoken_s = 0.0
         self.said = ("", "", 0.0)  # title, your words, until when they show
         self.activity = ("", 0.0)  # what the agent is doing, until when it shows
+        self.busy = ""  # which agent that is: one agent can put another to work
         self.error = ("", "", 0.0)  # title, message, until when it shows
         self.working_since = 0.0
         self.approval: dict[str, Any] | None = None
@@ -175,6 +176,7 @@ class BubbleModel:
             self.said = (title.upper(), text, now + SAID_S)
         elif t == "activity":
             self.activity = (str(ev.get("text") or ""), now + ACTIVITY_S)
+            self.busy = str(ev.get("agent") or "")
         elif t == "error":
             title = f"{self._name(ev)} had a problem" if ev.get("agent") else "Something went wrong"
             text = str(ev.get("message") or "")
@@ -233,11 +235,11 @@ class BubbleModel:
 
     @property
     def expanded(self) -> bool:
-        """The cloud stretches into a pill when there's something to read."""
+        """The bubble stretches into a pill when there's something to read."""
         return self.pill() is not None
 
     def pill(self, hover: bool = False, now: float | None = None) -> Pill | None:
-        """What to open up for, most important first. None: stay a cloud.
+        """What to open up for, most important first. None: stay round.
 
         `hover`: the mouse rests on the bubble, which also opens it and brings out the buttons.
         """
@@ -257,7 +259,7 @@ class BubbleModel:
             return Pill("said", title, text, buttons=buttons)
         text, until = self.activity
         if state == "thinking" and text and (hover or now < until):
-            return Pill("activity", f"{self.label()} · working".upper(), text, buttons=buttons)
+            return Pill("activity", f"{self.label(self.busy or None)} · working".upper(), text, buttons=buttons)
         if hover:
             title = "HeyAgent isn't running" if state == "offline" else self.label()
             return Pill("hover", title.upper(), self.hint(), buttons=buttons)
@@ -326,7 +328,7 @@ class BubbleModel:
         Otherwise it only changes which agent "talk" and typed messages go to.
         """
         names = [a["name"] for a in self.agents]
-        if not names:
+        if not names or not self.connected:  # nobody would hear of it, so don't pretend
             return []
         cur = self.focus if self.focus in names else names[0]
         target = names[(names.index(cur) + step) % len(names)]
@@ -340,7 +342,7 @@ class BubbleModel:
         return [{"cmd": "select", "agent": target}]
 
     def click(self) -> list[dict[str, Any]]:
-        """A click on the cloud: interrupt while speaking, otherwise start talking to the agent."""
+        """A click on the bubble: interrupt while speaking, otherwise start talking to the agent."""
         state = self.effective_state
         if state == "speaking":
             return [{"cmd": "stop"}]

@@ -1,16 +1,20 @@
-"""Floating agent bubble: a small always-on-top cloud in the active agent's color."""
+"""Floating agent bubble: a small always-on-top orb in the active agent's color."""
 
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
+import threading
+import time
 from typing import Any
 
 from heyagent import paths
 
 INSTALL_HINT = 'The bubble needs Qt. Install it with:  pip install "hey-agent[bubble]"'
-ALREADY_OPEN = "The bubble is already open. Right-click it to close it."
+ALREADY_OPEN = "The bubble is already open. Right-click it to close it, or press Ctrl+B in the HeyAgent window."
+OPEN_S = 20.0  # the first start after an install is slow on Windows, where the virus scanner reads all of Qt
+CLOSE_S = 5.0
 
 
 def available() -> bool:
@@ -38,6 +42,59 @@ def is_open() -> bool:
     return lock.error() == lock.LockError.LockFailedError
 
 
+def _close_file():  # noqa: ANN202
+    return paths.data_dir() / "bubble.close"
+
+
+def close_requested() -> bool:
+    """The open bubble asks this a few times a second. A file also works while the daemon is off."""
+    return _close_file().exists()
+
+
+def close(timeout: float = CLOSE_S) -> bool:
+    """Close the bubble, whoever opened it. True once it is gone."""
+    _close_file().touch()
+    try:
+        return _wait_for(lambda: not is_open(), timeout)
+    finally:
+        _close_file().unlink(missing_ok=True)
+
+
+def _wait_for(done: Any, timeout: float) -> bool:
+    end = time.monotonic() + timeout
+    while not done():
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+_toggling = threading.Lock()
+
+
+def toggle(cfg_path: str | None = None) -> bool | None:
+    """Open the bubble, or close it if it is open. Returns whether it is open now, or None if an
+    earlier press is still being worked on. Takes a moment, so don't call it from a UI thread."""
+    if not available():
+        raise RuntimeError(INSTALL_HINT)
+    if not _toggling.acquire(blocking=False):
+        return None
+    try:
+        if is_open():
+            if not close():
+                raise RuntimeError("The bubble doesn't answer. Right-click it to close it.")
+            return False
+        since = paths.log_path().stat().st_size if paths.log_path().exists() else 0
+        proc = start_detached(cfg_path)
+        if not _wait_for(lambda: proc.poll() is not None or is_open(), OPEN_S) or proc.poll() is not None:
+            from heyagent.daemon import _last_error
+
+            raise RuntimeError(f"The bubble didn't open.{_last_error(since)}")
+        return True
+    finally:
+        _toggling.release()
+
+
 def run(cfg: dict[str, Any], cfg_path: str | None = None) -> int:
     if not available():
         raise RuntimeError(INSTALL_HINT)
@@ -45,16 +102,18 @@ def run(cfg: dict[str, Any], cfg_path: str | None = None) -> int:
     from heyagent.daemon import ensure_current
 
     lock = _lock()
-    if not lock.tryLock(0) and lock.error() == lock.LockError.LockFailedError:
+    # Not at once: is_open() in another process holds the lock for a blink while it looks.
+    if not lock.tryLock(500) and lock.error() == lock.LockError.LockFailedError:
         print(ALREADY_OPEN)
         return 0
+    _close_file().unlink(missing_ok=True)
     try:
         return run_bubble(cfg, start=lambda: ensure_current(cfg_path, log=lambda _m: None))
     finally:
         lock.unlock()
 
 
-def start_detached(cfg_path: str | None = None) -> int:
+def start_detached(cfg_path: str | None = None) -> subprocess.Popen:
     """Open the bubble without tying up this terminal."""
     if not available():
         raise RuntimeError(INSTALL_HINT)
@@ -62,8 +121,7 @@ def start_detached(cfg_path: str | None = None) -> int:
     if cfg_path:
         args += ["--config", cfg_path]
     args += ["bubble", "--no-start"]
-    kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stdout": open(paths.log_path(), "a"),
-                              "stderr": subprocess.STDOUT, "close_fds": True}
+    kwargs: dict[str, Any] = {"stdin": subprocess.DEVNULL, "stderr": subprocess.STDOUT, "close_fds": True}
     if sys.platform == "win32":
         pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
         if os.path.exists(pythonw):
@@ -73,4 +131,5 @@ def start_detached(cfg_path: str | None = None) -> int:
                                    | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
     else:
         kwargs["start_new_session"] = True
-    return subprocess.Popen(args, **kwargs).pid
+    with open(paths.log_path(), "a") as log:
+        return subprocess.Popen(args, stdout=log, **kwargs)
