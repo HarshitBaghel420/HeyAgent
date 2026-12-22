@@ -69,13 +69,13 @@ The first run downloads the speech models once (Whisper `small.en`, about 250 MB
 
 ### The TUI
 
-A live voice visualizer shows what HeyAgent is doing (sleeping, listening, hearing you, thinking, speaking) in the color of the agent you're talking to, with captions of what's being said. Each agent has its own card with its wake phrase, voice, session and a pulsing LIVE badge while you're on a call with it. The conversation shows as chat bubbles.
+The HeyAgent cloud shows what is going on (sleeping, listening, hearing you, thinking, speaking) in the color and with the icon of the agent you're talking to. Your voice runs into it and the agent's voice runs out of it, and the caption lights up word by word as it is spoken. Next to it are your agents with their wake phrase and voice, and below it the conversation, with every step the agent takes. It fits any window from 60 columns up, and you can click agents, keys and answers with the mouse.
 
-| Thinking | Voice picker |
+| Working on it | Voice picker |
 |---|---|
 | ![thinking](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/tui-thinking.png) | ![voices](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/tui-voices.png) |
 
-| Live tool activity | Voice approval |
+| Hearing you | Asking for your OK |
 |---|---|
 | ![activity](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/tui-activity.png) | ![approval](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/tui-approval.png) |
 
@@ -84,20 +84,24 @@ A live voice visualizer shows what HeyAgent is doing (sleeping, listening, heari
 | Key | Action |
 |---|---|
 | `Ctrl+T` | Talk to the selected agent without saying the wake word |
-| `Ctrl+↑` / `Ctrl+↓` | Switch the selected agent (or click a card) |
-| `Esc` | Interrupt the voice |
+| `Ctrl+↑` / `Ctrl+↓` | Switch the selected agent (or click it) |
+| `Esc` | Interrupt the voice, or stop the work while the agent is thinking |
 | `Ctrl+E` | End the call |
 | `Ctrl+O` | Pick a voice for the selected agent (Enter previews, S saves) |
 | `Ctrl+N` | Start a fresh session for the selected agent |
 | `F2` | Mute the microphone |
-| `Ctrl+X` | Stop the background daemon |
+| `↑` / `↓` | Bring back what you typed before |
+| `PageUp` / `PageDown` | Scroll the conversation |
+| `F1` | Show all keys, what you can say, and how to continue the session in a terminal |
+| `Ctrl+X` twice | Stop HeyAgent completely |
+| `Ctrl+R` | Start it again when it isn't running |
 | `Ctrl+Q` | Close the TUI (HeyAgent keeps listening) |
 
 You can also type in the box at the bottom; the reply is still spoken.
 
 ## The floating bubble
 
-A small cloud that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk, runs a light around its outline while thinking, and stretches into a pill to show what the agent is saying or to ask for your OK (with Allow / Deny buttons).
+A small cloud that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk and runs a light around its outline while thinking. It opens up when there is something to read: what it heard, what the agent is doing, what it says (word by word, along with the voice), what went wrong, or a question that needs your OK, with Allow / Always / Deny buttons and a border that runs down with the time to answer.
 
 ![The floating bubble](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/bubble.png)
 
@@ -111,9 +115,10 @@ heyagent bubble --detach
 | `Ctrl+Alt+H` (from any app) | Next agent. In a call, the call moves to that agent |
 | `Ctrl+Alt+Shift+H` | Previous agent |
 | Scroll on the bubble | Switch agent |
-| Click | Talk to the agent (no wake word); while it speaks, interrupt it |
+| Click | Talk to the agent (no wake word); while it speaks, interrupt it; when HeyAgent isn't running, start it |
+| Rest the mouse on it | Buttons to mute, stop the work or hang up, and all agents to pick from |
 | Drag | Move it; it remembers where you left it |
-| Right-click | Pick an agent, mute, end the call, close the bubble |
+| Right-click | Pick an agent, mute, stop, end the call, close the bubble |
 
 Change the keys in `config.toml`:
 
@@ -248,7 +253,7 @@ voice = "bm_george"
 
 ### Permissions and voice approvals
 
-**Claude Code** asks you by voice before it runs commands, edits or writes files, searches the web, fetches web pages or uses MCP tools (`approvals = "voice"`, the default). HeyAgent does this with a Claude Code `PreToolUse` hook that it passes with `--settings`, so your own settings and hooks still apply. Harmless commands like `git status` or `ls` don't ask. If the HeyAgent daemon isn't running, the hook stays out of the way. Turn it off with `approvals = "off"` under `[general]` or per agent, and change how long it waits for your answer with `approval_timeout` (seconds, default 90; no answer counts as "no"). Answer by voice, with the Y / A / N keys on the card, or by typing in the message box: "yes" or "yes always" approves, anything else says no and passes your words on to the agent.
+**Claude Code** asks you by voice before it runs commands, edits or writes files, searches the web, fetches web pages or uses MCP tools (`approvals = "voice"`, the default). HeyAgent does this with a Claude Code `PreToolUse` hook that it passes with `--settings`, so your own settings and hooks still apply. It needs Claude Code 2.1.139 or newer (`claude update`). Harmless commands like `git status` or `ls` don't ask. If the HeyAgent daemon isn't running, the hook stays out of the way. Turn it off with `approvals = "off"` under `[general]` or per agent, and change how long it waits for your answer with `approval_timeout` (seconds, default 90; no answer counts as "no"). Answer by voice, with the Y / A / N keys on the card, or by typing in the message box: "yes" or "yes always" approves, anything else says no and passes your words on to the agent.
 
 The other CLIs (Codex, Gemini, OpenCode, Cline) don't offer a way for another program to answer their permission prompts in headless mode yet, so for them HeyAgent follows their own permission settings. By default Claude Code, Codex and Gemini only do what their own settings already allow (reading, mostly). To let an agent edit files or run commands by voice, pass its usual flags in `extra_args`, for example `["--permission-mode", "acceptEdits"]` for Claude Code, `["--full-auto"]` for Codex or `["--approval-mode", "auto_edit"]` for Gemini, or `["--auto"]` for OpenCode. Only do this in folders you're happy for it to change.
 

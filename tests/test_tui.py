@@ -116,7 +116,7 @@ APPROVAL = {"type": "approval", "id": "r1", "agent": "claude", "label": "Claude 
 
 def test_everything_fits_from_small_to_large_windows():
     async def check(app, pilot, client):
-        for width, height in ((80, 24), (100, 28), (120, 30), (160, 50), (70, 20)):
+        for width, height in ((80, 24), (100, 28), (120, 30), (160, 50), (200, 60), (60, 20)):
             await pilot.resize_terminal(width, height)
             await pilot.pause()
             for name in ("#viz", "#stage-label", "#log", "#input", "KeyBar"):
@@ -125,8 +125,12 @@ def test_everything_fits_from_small_to_large_windows():
             assert app.query_one("#log").region.height >= (3 if height < 24 else 5), (width, height)
             # Agents are always reachable: as a list, or as tabs when the window is narrow.
             assert app.query_one("#side").display != app.query_one("#tabs").display
-            shown = [k for k in app.query(Key) if k.display]
-            assert shown and all(k.region.right <= width for k in shown)
+            for _ in range(40):  # the keys are chosen for the new width, then laid out
+                shown = [k for k in app.query(Key) if k.display]
+                if all(k.region.right <= width for k in shown):
+                    break
+                await pilot.pause(0.05)
+            assert shown and all(k.region.right <= width for k in shown), width
 
     with_app(check)
 
@@ -358,3 +362,4 @@ def test_no_character_in_the_ui_can_turn_into_an_emoji():
         text = (Path(heyagent.__file__).parent / name).read_text(encoding="utf-8")
         assert not emoji & set(text), name
         assert not any(ord(c) >= 0x1F000 for c in text), name
+

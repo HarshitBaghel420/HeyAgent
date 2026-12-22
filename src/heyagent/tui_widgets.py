@@ -621,12 +621,17 @@ class KeyBar(Horizontal):
         ("F1", "Help", "help", None),
         ("^Q", "Close", "quit", None),
     ]
+    _now = ("idle", False, False)
 
     def compose(self) -> ComposeResult:
         for key, what, action, _ in self.KEYS:
             yield Key(key, what, action)
 
+    def on_resize(self) -> None:
+        self.show(*self._now)
+
     def show(self, state: str, in_call: bool, muted: bool) -> None:
+        self._now = (state, in_call, muted)
         room = self.size.width - 2
         for widget, (_, what, action, states) in zip(self.query(Key), self.KEYS):
             on = states is None or state in states
