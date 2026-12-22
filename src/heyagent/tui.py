@@ -27,7 +27,7 @@ from heyagent.tui_widgets import (
 
 FULL_SCALE_MIC = 0.06  # loudness (RMS) that fills the mic meter
 FULL_SCALE_VOICE = 0.13
-CAPTION_S = 5.0  # how long a passing remark stays under the cloud
+CAPTION_S = 5.0  # how long a passing remark stays under the picture
 TYPING_GUARD_S = 0.9  # a question that pops up while you type waits for this long a pause
 
 
@@ -269,6 +269,7 @@ class HelpScreen(ModalScreen[None]):
         ("just keep talking", "no wake word needed during a call"),
         ("talk over the agent", "it stops and listens"),
         ("“hey codex”", "switch to another agent mid-call"),
+        ("“have codex review this”", "agents write to each other and work together"),
         ("“yes” · “no” · “yes, always”", "answer when it asks for permission"),
         ("“bye”", "hang up"),
     ]
@@ -280,6 +281,7 @@ class HelpScreen(ModalScreen[None]):
         ("F2", "mute the microphone"),
         ("Ctrl+O", "pick a voice for the selected agent"),
         ("Ctrl+N", "start a new session with the agent"),
+        ("Ctrl+B", "open or close the floating bubble"),
         ("PageUp / PageDown", "scroll the conversation"),
         ("Up / Down", "bring back what you typed before"),
         ("Ctrl+Q", "close this window; HeyAgent keeps listening"),
@@ -355,6 +357,7 @@ class HeyAgentApp(App):
         Binding("ctrl+o", "voices", "Voices"),
         Binding("ctrl+n", "new_session", "New session"),
         Binding("ctrl+r", "reconnect", "Reconnect", show=False),
+        Binding("ctrl+b", "bubble", "Bubble"),
         Binding("f1", "help", "Help"),
         Binding("f2", "mute", "Mute"),
         Binding("pageup", "scroll_chat(-1)", "Scroll up", show=False, priority=True),
@@ -363,9 +366,11 @@ class HeyAgentApp(App):
     ]
 
     def __init__(self, client: ControlClient, connect: Callable[[], ControlClient] | None = None,
-                 start: Callable[[], Any] | None = None) -> None:
+                 start: Callable[[], Any] | None = None,
+                 toggle_bubble: Callable[[], bool | None] | None = None) -> None:
         super().__init__()
         self.client = client
+        self._toggle_bubble = toggle_bubble
         self._connect = connect  # how to reach the daemon again after it went away
         self._start = start  # how to start it
         self.connected = True
@@ -379,6 +384,7 @@ class HeyAgentApp(App):
         self.hearing = False
         self.transcribing = False
         self.activity = ""
+        self.helper = ""  # the agent that is working for the one you talk to
         self._last_error = ""
         self._last_error_t = 0.0
         self._stop_asked = 0.0
@@ -560,6 +566,17 @@ class HeyAgentApp(App):
                 chat.message(info, color, text, when, queued=bool(ev.get("queued")) and not replay)
             else:
                 chat.answer(info, color, text, when, ev.get("seconds"))
+        elif t == "team_message":
+            asks = ev.get("kind") == "ask"
+            self.helper = str(ev.get("to")) if asks and not replay else ""
+            self.activity = ""
+            note = f"{ev.get('count')} of {ev.get('limit')}" if asks else "failed" if ev.get("failed") else ""
+            if not asks and not ev.get("failed") and ev.get("seconds") is not None:
+                note = f"{ev['seconds']:g}s"
+            chat.team(self._label(who), self._label(ev.get("to")), (color, self._color_of(ev.get("to"))),
+                      str(ev.get("text", "")), note)
+        elif t == "activity" and ev.get("team"):
+            return  # the message itself follows
         elif t == "activity":
             self.activity = str(ev.get("text", ""))
             chat.step(color, self.activity)
@@ -609,6 +626,7 @@ class HeyAgentApp(App):
             self.thinking_since = time.monotonic()
         elif new in ("idle", "listening"):
             self.thinking_since = None
+            self.helper = ""
             self.activity = ""
             if self.state not in ("idle", "listening"):
                 self._say("")
@@ -654,7 +672,7 @@ class HeyAgentApp(App):
             chat.line(message)
 
     def _say(self, text: str, keep: float = 0.0, seconds: float = 0.0) -> None:
-        """Put a line under the cloud: until further notice, or for `keep` seconds."""
+        """Put a line under the picture: until further notice, or for `keep` seconds."""
         self.caption = text
         self._caption_until = time.monotonic() + keep if keep else 0.0
         self._said_at, self._said_s = time.monotonic(), seconds
@@ -701,7 +719,7 @@ class HeyAgentApp(App):
             self.query_one("#logo", Static).update(logo(color))
         else:
             end = shift(color, 45)
-            self.query_one("#logo", Static).update(gradient("▄▟█▙▄ ", color, end) + gradient("HeyAgent", color, end))
+            self.query_one("#logo", Static).update(gradient("● ", color, end) + gradient("HeyAgent", color, end))
 
     def _render_dynamic(self) -> None:
         try:
@@ -740,6 +758,9 @@ class HeyAgentApp(App):
         label.append(STATE_LABEL.get(state, state.upper()), style=f"bold {MUTED if calm else color}")
         if self.active and state != "offline":
             label.append("  ·  ", style=FAINT).append(self._label(self.active), style=f"bold {TEXT}")
+        if self.helper and state == "thinking":
+            label.append(" with ", style=FAINT).append(self._label(self.helper),
+                                                       style=f"bold {self._color_of(self.helper)}")
         if self.thinking_since and state in ("thinking", "speaking", "approval"):
             spent = int(now - self.thinking_since)
             label.append(f"  {spent // 60}:{spent % 60:02d}", style=FAINT)
@@ -963,6 +984,28 @@ class HeyAgentApp(App):
 
         threading.Thread(target=start, daemon=True).start()
 
+    def action_bubble(self) -> None:
+        """Open the floating bubble, or close it. It has its own process, so it outlives this window."""
+        if self._toggle_bubble is None:
+            return
+
+        def work() -> None:
+            try:
+                now_open = self._toggle_bubble()  # type: ignore[misc]
+                if now_open is None:
+                    return
+                note = ("Ctrl+B closes it again. It stays when you close this window.", "Bubble is open", "information"
+                        ) if now_open else ("Ctrl+B brings it back.", "Bubble is closed", "information")
+            except Exception as e:
+                note = (str(e), "No bubble", "error")
+            try:
+                # No markup: the install command has square brackets in it.
+                self.call_from_thread(self.notify, note[0], title=note[1], severity=note[2], markup=False)
+            except Exception:
+                pass  # the window closed in the meantime
+
+        threading.Thread(target=work, daemon=True, name="bubble-toggle").start()
+
     def action_shutdown(self) -> None:
         box = self.query_one("#input", Input)
         if getattr(box, "selected_text", ""):
@@ -993,8 +1036,11 @@ def run_tui(cfg_path: str | None = None, start: bool = True) -> int:
             print("Starting HeyAgent in the background...")
         # Also replaces a daemon left running from before an update, which would still run old code.
         ensure_current(cfg_path)
+    from heyagent import bubble
+
     client = ControlClient()
-    app = HeyAgentApp(client, connect=ControlClient, start=lambda: ensure_current(cfg_path, log=lambda _m: None))
+    app = HeyAgentApp(client, connect=ControlClient, start=lambda: ensure_current(cfg_path, log=lambda _m: None),
+                      toggle_bubble=lambda: bubble.toggle(cfg_path))
     try:
         app.run()
     finally:

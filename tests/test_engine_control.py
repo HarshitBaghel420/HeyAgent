@@ -120,3 +120,17 @@ def test_ignores_speech_without_wake_word(monkeypatch, tmp_path, fake_cli):
     engine._wake_stt = engine._stt = FakeSTT()
     engine._on_utterance(np.zeros(16000, np.float32))
     assert engine.active is None
+
+
+def test_switching_agents_mid_call_shows_the_new_one(monkeypatch, tmp_path, fake_cli):
+    """The state stays "listening", so no event used to say that somebody else is on the line now."""
+    from heyagent.bubble.model import BubbleModel
+
+    engine, bus, _ = make_engine(monkeypatch, tmp_path, fake_cli)
+    bubble = BubbleModel()
+    bubble.connect(engine.snapshot())
+    bus.subscribe(bubble.apply)
+    engine._start_conversation("codex")
+    assert engine.state == "listening" and bubble.focus == "codex"
+    engine._start_conversation("gemini")
+    assert engine.active == bubble.focus == "gemini"

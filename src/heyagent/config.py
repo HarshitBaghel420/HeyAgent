@@ -86,12 +86,24 @@ DEFAULTS: dict[str, Any] = {
         "elevenlabs_voice_id": "JBFqnCBsd6RMkjVDRZzb",
         "elevenlabs_model": "eleven_flash_v2_5",
     },
+    "team": {
+        # Agents may write to each other, over text, when you name another one: "Hey Claude, have Codex
+        # review this". They only do it for your request, and both limits start over when you speak.
+        "enabled": True,
+        "max_messages": 6,  # messages to other agents for one request
+        "max_minutes": 20,
+    },
     "bubble": {
         # The floating agent bubble (`heyagent bubble`). These keys work from any app.
         "next_agent_key": "ctrl+alt+h",
         "prev_agent_key": "ctrl+alt+shift+h",
-        "size": 60,  # cloud size in pixels (it is about 1.3x as wide)
+        "size": 60,  # its size in pixels
         "position": "top",  # "top" (center) or "top-right"; dragging it remembers where you left it
+    },
+    "web": {
+        # The HeyAgent page in your browser (`heyagent web`). Only this computer can open it.
+        "enabled": True,
+        "port": 4392,  # H-E-Y-A on a phone's keypad
     },
     # Let Claude Code read the screen and use your apps with its own cursor, through Cua Driver
     # (free, open source: https://github.com/trycua/cua). Off by default. Needs approvals = "voice":
@@ -255,11 +267,18 @@ speed = 1.05
 # Preview voices with `heyagent voices --play`. Favourites: af_heart, af_bella, am_michael,
 # am_fenrir, bf_emma, bm_george (very Jarvis), bm_fable
 
+[team]
+# "Hey Claude, have Codex review this": agents write to each other over text, never by voice
+enabled = true
+max_messages = 6   # messages to other agents for one request, then they have to stop
 
 [computer_use]
 # Let Claude read your screen and use your apps with its own cursor (needs Cua Driver:
 # irm https://cua.ai/driver/install.ps1 | iex). Every click and keystroke is asked out loud first.
 enabled = false
+
+[web]
+port = 4392   # the page in your browser, http://127.0.0.1:4392 (open it with `heyagent web`)
 
 [agents.claude]
 voice = "af_heart"

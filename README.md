@@ -19,6 +19,7 @@
 - **Natural voices, not robotic ones.** Uses [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), an open model whose voices sound close to commercial ones, with a different voice per agent.
 - **Synced sessions.** Each agent keeps one persistent session. Talk to Claude by voice, then run `claude --resume <id>` and continue the same conversation by typing (and the other way round).
 - **Feels like a call.** Every agent gets an injected prompt so it answers in short, spoken sentences. Replies start playing after the first sentence, you can interrupt by talking, and you don't repeat the wake word mid-conversation.
+- **Agents that work together.** Say "have Codex review this" and Claude and Codex sync up over text, with hard limits so they can't loop.
 - **Low power.** While idle, only a tiny loudness check runs on the microphone. Nothing heavy runs until someone speaks.
 - **Windows first, works everywhere.** Pure Python on top of PortAudio, so it runs in any Windows, macOS or Linux terminal.
 
@@ -49,7 +50,8 @@ The first run downloads the speech models once (Whisper `small.en`, about 250 MB
 4. **Tools and approvals:** the agent uses all its normal tools (editing files, running commands, MCP servers). You see each step live in the TUI ("Running npm test", "Editing auth.py"). Before Claude Code runs a command or changes a file, it asks out loud, for example "Claude wants to run npm install. Yes or no?" Say **"yes"** (or "yeah", "sure", "go ahead", "do it", "no problem"...), **"no"** (or "wait", "not now"...) or **"yes, always"** (allows that tool for the rest of the call), or press Y / A / N on the card that pops up. A short chime confirms your answer; if HeyAgent didn't catch it, it asks once more.
 5. **Interrupt:** start talking while it speaks and it stops to listen (barge-in, best with headphones), or press `Esc` in the TUI.
 6. **Switch:** say "Hey Gemini" mid-call to hand over to another agent.
-7. **Hang up:** say "bye" or "that's all", or just stay quiet for 12 seconds.
+7. **Team up:** say "have Codex review this" and the agents sort it out over text, then you hear the result. See [Agents working together](#agents-working-together).
+8. **Hang up:** say "bye" or "that's all", or just stay quiet for 12 seconds.
 
 ## Commands
 
@@ -57,6 +59,7 @@ The first run downloads the speech models once (Whisper `small.en`, about 250 MB
 |---|---|
 | `heyagent` or `heyagent tui` | Open the TUI (starts the background daemon if needed) |
 | `heyagent bubble` | Show the floating agent bubble at the top of your screen (`--detach` gives the terminal back) |
+| `heyagent web` | Open HeyAgent in your browser, at `http://127.0.0.1:4392` |
 | `heyagent start` / `stop` / `status` | Control the background daemon |
 | `heyagent run` | Run the daemon in this terminal, printing the conversation |
 | `heyagent ask claude "summarize the README" --speak` | Text in, reply out (and spoken). Same session as voice |
@@ -69,7 +72,7 @@ The first run downloads the speech models once (Whisper `small.en`, about 250 MB
 
 ### The TUI
 
-The HeyAgent cloud shows what is going on (sleeping, listening, hearing you, thinking, speaking) in the color and with the icon of the agent you're talking to. Your voice runs into it and the agent's voice runs out of it, and the caption lights up word by word as it is spoken. Next to it are your agents with their wake phrase and voice, and below it the conversation, with every step the agent takes. It fits any window from 60 columns up, and you can click agents, keys and answers with the mouse.
+The HeyAgent bubble shows what is going on (sleeping, listening, hearing you, thinking, speaking) in the color and with the icon of the agent you're talking to. Your voice runs into it and the agent's voice runs out of it, and the caption lights up word by word as it is spoken. Next to it are your agents with their wake phrase and voice, and below it the conversation, with every step the agent takes. It fits any window from 60 columns up, and you can click agents, keys and answers with the mouse.
 
 | Working on it | Voice picker |
 |---|---|
@@ -89,6 +92,7 @@ The HeyAgent cloud shows what is going on (sleeping, listening, hearing you, thi
 | `Ctrl+E` | End the call |
 | `Ctrl+O` | Pick a voice for the selected agent (Enter previews, S saves) |
 | `Ctrl+N` | Start a fresh session for the selected agent |
+| `Ctrl+B` | Open the floating bubble, or close it |
 | `F2` | Mute the microphone |
 | `↑` / `↓` | Bring back what you typed before |
 | `PageUp` / `PageDown` | Scroll the conversation |
@@ -99,9 +103,36 @@ The HeyAgent cloud shows what is going on (sleeping, listening, hearing you, thi
 
 You can also type in the box at the bottom; the reply is still spoken.
 
+## Agents working together
+
+Name another agent and the one you're talking to can put it to work: "Hey Claude, fix the login bug and have Codex review it", "ask Gemini and Codex which approach is better", "work on this with the others".
+
+```
+ you          "Have Codex review my change."
+ Claude       "Sure, asking Codex."                                    spoken
+ Claude → Codex    Review src/auth.py in ~/code/app. I changed ...     text only
+ Codex → Claude    Line 42 breaks on an empty password ...             text only
+ Claude       "Codex found a bug with empty passwords. I fixed it."    spoken
+```
+
+- **They never talk out loud to each other.** What they write is on screen, in the TUI and in the log. You hear the first line and the final result, from the agent you're talking to.
+- **They can't get stuck in a loop.** Only something you say starts it. Only the agent you talk to can send messages; the others just answer. Each request has at most 6 messages and 20 minutes, and saying the same thing twice ends it. Then the agent has to stop and tell you where things stand.
+- **You stay in charge.** `Esc` or "bye" stops all of them. What you say while they work goes first. Claude Code still asks for your OK before it runs or changes something, also when another agent asked for it (unless you said "always" in this call). The other CLIs follow their own permission settings, as always.
+- **They know what the other did.** Say "Hey Codex, check what Claude just did" and Codex gets Claude's last request, steps and reply along with your question.
+- **Only the agents you name.** What the agents write to each other goes to those agents' AI services. An agent that you pay per use (`type = "anthropic"`) never joins unless you name it.
+
+They take turns, so two agents never change the same files at the same moment. Each keeps its own session and works in its own `workdir`, so point them at the same project if they should share files. Every message is a turn on that agent's plan.
+
+```toml
+[team]
+enabled = true
+max_messages = 6    # messages to other agents for one request
+max_minutes = 20
+```
+
 ## The floating bubble
 
-A small cloud that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk and runs a light around its outline while thinking. It opens up when there is something to read: what it heard, what the agent is doing, what it says (word by word, along with the voice), what went wrong, or a question that needs your OK, with Allow / Always / Deny buttons and a border that runs down with the time to answer.
+A small round bubble that floats at the top of your screen, on top of every app, in the color and icon of the agent you're talking to. It breathes while sleeping, pulses while listening, follows your voice while you talk and runs a light around its outline while thinking. It opens up when there is something to read: what it heard, what the agent is doing, what it says (word by word, along with the voice), what went wrong, or a question that needs your OK, with Allow / Always / Deny buttons and a border that runs down with the time to answer.
 
 ![The floating bubble](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/bubble.png)
 
@@ -109,6 +140,8 @@ A small cloud that floats at the top of your screen, on top of every app, in the
 pip install -U "hey-agent[bubble]"
 heyagent bubble --detach
 ```
+
+Or press `Ctrl+B` in the HeyAgent window: it opens the bubble, and closes it again. The bubble stays when you close the window.
 
 | Do this | What happens |
 |---|---|
@@ -130,6 +163,45 @@ size = 60
 ```
 
 The keys need both Ctrl and Alt, so they don't fire while you type. Windows needs nothing extra for them; on macOS, allow your terminal (or Python) under Privacy & Security > Accessibility the first time. On Linux they need X11; on Wayland, scroll on the bubble instead. To open it at login on Windows, add a second startup shortcut with `pythonw -m heyagent bubble`.
+
+## The web page
+
+HeyAgent in your browser, at **http://127.0.0.1:4392** (4392 is H-E-Y-A on a phone's keypad). The bubble fills the room, and the room takes the color of the agent you're talking to. It ripples with your voice, swirls while the agent thinks and pops when you hang up, and what the agent says lights up word by word. The conversation sits next to it, with every step, and you can type there too. When an agent needs your OK, the whole page turns amber.
+
+![HeyAgent in the browser](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/web-speaking.jpg)
+
+```
+heyagent web
+```
+
+This starts HeyAgent if needed and opens the page. There is nothing to install or build: the running HeyAgent serves it. Your microphone and speakers are still used by HeyAgent itself, so the page never asks for the microphone, and you can close it any time.
+
+| Asking for your OK | Agents working together |
+|---|---|
+| ![approval](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/web-approval.jpg) | ![agents working together](https://raw.githubusercontent.com/itsHarshDabas/HeyAgent/main/docs/web-team.jpg) |
+
+| Key | Action |
+|---|---|
+| `T` | Talk without saying the wake word (or click the bubble) |
+| `Esc` | Interrupt the voice, or stop the work |
+| `M` / `E` | Mute the microphone / end the call |
+| `1` to `9` | Switch agent. In a call, the call moves to that agent |
+| `V` | Pick a voice, and hear each one first |
+| `/` | Write a message |
+| `Y` / `A` / `N` | Allow, always, deny |
+| `?` | Everything you can say and press |
+
+It follows your light or dark mode and also fits in a narrow window next to your editor.
+
+**Who can open it:** only a browser on this computer that you let in. `heyagent web` signs the browser in with a link that works once, for two minutes, and the browser stays signed in after that. Other devices can't reach the page, and other websites and other users of the computer are refused, because whoever has the page can talk to your agents and approve what they do. For your phone there is [HeyRemote](#use-it-from-your-phone).
+
+If another program has port 4392, HeyAgent takes the next free one; `heyagent status` shows the address. To change the port or turn the page off:
+
+```toml
+[web]
+enabled = true
+port = 4392
+```
 
 ## Voices
 
@@ -334,6 +406,7 @@ mic, minus the wake word.
 ```
 src/heyagent/
   engine.py          the voice loop: idle -> listening -> thinking -> speaking, barge-in
+  team.py            messages between agents, and the limits that keep them from looping
   agents/            one adapter per agent CLI: claude-code, codex, gemini, opencode, cline, anthropic
   speech/vad.py      the low-power loudness gate and turn detection
   speech/wake.py     "hey <agent>" matching (whisper) and openWakeWord
@@ -344,6 +417,7 @@ src/heyagent/
   agents/activity.py turns tool calls into short lines like "Running npm test"
   control.py         localhost JSON-lines channel between daemon and TUI (token protected)
   tui.py             Textual interface
+  web/               the page in your browser: a small local server and plain HTML, CSS and JavaScript
   issues/            read-only GitHub issue fetcher: `issues` CLI, config.yaml, agent tool
   tools/             tools the `anthropic` agent type can call (github_issues)
 ```
@@ -364,7 +438,7 @@ pytest
 
 ## Web UI (experimental)
 
-The repo also contains a browser version of the HeyAgent interface, contributed by [@HarshitBaghel420](https://github.com/HarshitBaghel420): a React front end (`src/`, `index.html`) on a small Node server (`server.ts`, `server/`) that ports HeyAgent's engine to TypeScript. It's a preview of the experience rather than a replacement for the Python app: microphone, speech models and agent CLIs are stubbed in the browser, and Claude turns use the Anthropic API when `ANTHROPIC_API_KEY` is set. It also includes a hackathon browser.
+This is not [the web page](#the-web-page) above, which comes with HeyAgent and talks to your real agents. The repo also contains a browser version of the HeyAgent interface, contributed by [@HarshitBaghel420](https://github.com/HarshitBaghel420): a React front end (`src/`, `index.html`) on a small Node server (`server.ts`, `server/`) that ports HeyAgent's engine to TypeScript. It's a preview of the experience rather than a replacement for the Python app: microphone, speech models and agent CLIs are stubbed in the browser, and Claude turns use the Anthropic API when `ANTHROPIC_API_KEY` is set. It also includes a hackathon browser.
 
 ```bash
 npm install
@@ -376,4 +450,4 @@ The npm package `@itsharshdabas/hey-agent` (in `npm/`) is separate: it's only a 
 
 ## License
 
-MIT. Kokoro model: Apache 2.0. Whisper: MIT.
+MIT. Kokoro model: Apache 2.0. Whisper: MIT. The web page's fonts, Onest and JetBrains Mono: SIL Open Font License 1.1.

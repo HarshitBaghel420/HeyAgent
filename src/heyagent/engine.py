@@ -12,10 +12,11 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
+from heyagent import team
 from heyagent.agents import Agent, AgentError, TurnCancelled, build_agents
 from heyagent.agents.activity import as_request
 from heyagent.events import EventBus
@@ -141,6 +142,11 @@ class Engine:
         self._echo_frames = 0
         self._echo = 0.0  # how loud our own voice is at the mic (speaker echo), learnt while speaking
         self._approval_said = ""  # what we said while asking, to spot it echoing back
+        self._exchanges: dict[str, team.Exchange] = {}  # agent you talk to -> what it asks other agents
+        self._step: team.Step | None = None  # the running turn, when it belongs to one and isn't yours
+        self._work: dict[str, team.Work] = {}  # the last thing each agent did
+        self._told: dict[tuple[str, str], float] = {}  # (agent, other) -> which work of the other it knows
+        self._offered: dict[str, list[str]] = {}  # agent -> the agents its last question to you was about
 
         a = cfg["audio"]
         self.segmenter = Segmenter(
@@ -273,9 +279,11 @@ class Engine:
                 self._submit(text)
         elif c == "stop":
             self._hush()
-            if cmd.get("cancel") and self._turn_agent:
-                self._forget_queued()
-                self._turn_agent.cancel()
+            if cmd.get("cancel"):
+                self._end_team()
+                if self._turn_agent:
+                    self._forget_queued()
+                    self._turn_agent.cancel()
         elif c == "hangup":
             turn = self._turn_agent
             if turn is not None and getattr(turn, "computer_use", False):
@@ -296,6 +304,8 @@ class Engine:
         elif c == "new_session":
             if agent in self.agents:
                 self.agents[agent].new_session()
+                self._told = {k: v for k, v in self._told.items() if k[0] != agent}  # it forgot
+                self._offered.pop(agent, None)
                 self.bus.emit("log", message=f"Started a fresh session for {self.agents[agent].label}")
                 self.bus.emit("snapshot", **self.snapshot())
         elif c == "preview_voice":
@@ -329,7 +339,8 @@ class Engine:
         elif c == "turn_done":
             if self._turn_agent is None or self._turn_agent.name != agent:
                 self._drop_approvals(agent)
-            self._send_queued()
+            self._send_queued()  # what you said comes first
+            self._next_step()
         elif c == "snapshot":
             self.bus.emit("snapshot", **self.snapshot())
         elif c == "audio":
@@ -492,13 +503,16 @@ class Engine:
             self.speaker.say(pick(ACKS) if not switching else f"{self.agents[agent].label} here.")
         if opening:
             self.bus.emit("wake", agent=agent, label=self.agents[agent].label)
-        if self._turn_agent is None:
+        if self._turn_agent is None and self.state != "listening":
             self._set_state("listening")
+        elif opening:  # the same state, but with somebody else: the bubble and the window show who
+            self.bus.emit("state", state=self.state, agent=self.active, selected=self.selected, muted=self.muted)
 
     def _end_conversation(self, say_bye: bool = True) -> None:
         if self.active is None:
             return
         self._forget_queued()
+        self._end_team()
         self._hush()  # hanging up means silence, also when it was in the middle of a long answer
         if say_bye:
             self.speaker.say(pick(GOODBYES))
@@ -518,13 +532,85 @@ class Engine:
         self.bus.emit("transcript", role="user", agent=name, text=text)
         self._begin_turn(self.agents[name], text)
 
-    def _begin_turn(self, agent: Agent, text: str) -> None:
+    def _begin_turn(self, agent: Agent, text: str, step: team.Step | None = None) -> None:
+        prompt, exchange = (text, step.exchange) if step else self._team_up(agent, text)
         self._turn_agent = agent
+        self._step = step
         self._turn_seq += 1
         self._set_state("thinking")
-        self._turn_thread = threading.Thread(target=self._run_turn, args=(agent, text, self._turn_seq), daemon=True,
-                                             name="agent-turn")
+        self._turn_thread = threading.Thread(target=self._run_turn, daemon=True, name="agent-turn",
+                                             args=(agent, prompt, self._turn_seq, step, exchange, text))
         self._turn_thread.start()
+
+    # ------------------------------------------------------------ working together
+    def _team_up(self, agent: Agent, text: str) -> tuple[str, team.Exchange | None]:
+        """When you name another agent, let this one write to it. Returns what to send this one."""
+        cfg = self.cfg.get("team", {})
+        limit = int(cfg.get("max_messages", 6))
+        me, offered = agent.name, self._offered.pop(agent.name, [])
+        if not cfg.get("enabled", True) or limit < 1 or len(self.agents) < 2:
+            return text, None
+        names = team.named(text, self.agents, me)
+        if not names and team.everyone(text):
+            # An agent that is paid per use only joins when you name it.
+            names = [n for n, a in self.agents.items() if n != me and a.type_name != "anthropic" and a.check()[0]]
+        if not names and classify_approval(text) in ("allow", "always"):
+            names = offered  # "Should I ask Codex?" "Yes."
+        exchange = self._exchanges.get(me)
+        if not names and exchange is None:
+            return text, None
+        there = [n for n in names if self.agents[n].check()[0]]
+        missing = [n for n in names if n not in there]
+        if there or exchange:
+            if exchange is None:
+                exchange = team.Exchange(me, limit, float(cfg.get("max_minutes", 20)))
+                self._exchanges[me] = exchange
+            exchange.asked_by_user(text, there)
+            there = exchange.others
+        work = []
+        for n in there:
+            done = self._work.get(n)
+            if done and self._told.get((me, n)) != done.when:
+                self._told[(me, n)] = done.when
+                work.append(done.told(self.agents[n].label))
+        note = team.lead_note([self.agents[n] for n in there], [self.agents[n] for n in missing],
+                              exchange.left if exchange else 0, work)
+        return f"{text}\n\n{note}", exchange
+
+    def _next_step(self) -> None:
+        """Go on with what the agents do together, once nothing else is running."""
+        while self._turn_agent is None and self._exchanges:
+            lead, exchange = next(iter(self._exchanges.items()))
+            step = exchange.next()
+            if step is None:
+                del self._exchanges[lead]
+                continue
+            if step.kind == "report":
+                self._begin_turn(self.agents[lead], team.report_prompt(step, self.agents), step)
+                return
+            helper, asker = self.agents[step.to], self.agents[lead]
+            # For windows that don't know `team_message`: at least say what is going on.
+            self.bus.emit("activity", agent=lead, text=f"Asking {helper.label}: {' '.join(step.text.split())[:80]}",
+                          team=True)
+            self.bus.emit("team_message", kind="ask", agent=lead, to=step.to, label=asker.label,
+                          to_label=helper.label, text=step.text, count=step.count, limit=exchange.limit)
+            self._begin_turn(helper, team.ask_prompt(asker, step), step)
+
+    def _end_team(self) -> None:
+        """Stop all agents that work for another one."""
+        for exchange in self._exchanges.values():
+            exchange.close()
+        self._exchanges.clear()
+        if self._turn_agent is not None and self._step is not None:
+            self._turn_agent.cancel()  # its answer has nowhere to go anymore
+
+    def _team_ended(self, exchange: team.Exchange) -> None:
+        why = {"limit": f"{exchange.limit} messages is the limit for one request",
+               "time": "the time for this request is up",
+               "repeat": "they started to repeat themselves"}.get(exchange.ended)
+        if why:
+            self.bus.emit("log", message=f"{self.agents[exchange.lead].label} can't write to other agents again: "
+                                         f"{why}. Say something to go on.")
 
     def _forget_queued(self) -> None:
         """Stopping and hanging up also cover what was still waiting to be sent."""
@@ -547,7 +633,12 @@ class Engine:
         self._hushed_turn = self._turn_seq
         self.speaker.stop()
 
-    def _run_turn(self, agent: Agent, text: str, turn: int | None = None) -> None:
+    def _run_turn(self, agent: Agent, text: str, turn: int | None = None, step: team.Step | None = None,
+                  exchange: team.Exchange | None = None, asked: str | None = None) -> None:
+        """One turn of an agent: for you, or (with `step`) as part of what agents do together.
+
+        `asked` is what you said, when `text` has more in it than that.
+        """
         if turn is None:
             self._turn_agent = agent
             self._turn_seq += 1
@@ -557,48 +648,126 @@ class Engine:
             return self._hushed_turn == turn
         voice = self.voice_for(agent.name)
         got_text = threading.Event()
+        steps: list[str] = []
+        started = time.monotonic()
+
+        def on_activity(desc: str) -> None:
+            steps.append(desc)
+            self.bus.emit("activity", agent=agent.name, text=desc)
+
         filler_after = float(self.cfg["general"].get("thinking_filler_after", 0) or 0)
-        if filler_after > 0:
+        if filler_after > 0 and step is None:
             def filler() -> None:
                 if (not got_text.wait(filler_after) and self.state == "thinking" and self.active == agent.name
                         and not hushed()):
                     self.speaker.say(pick(self.cfg["general"].get("thinking_fillers", [])), voice)
             threading.Thread(target=filler, daemon=True).start()
 
-        def on_chunk(chunk: str) -> None:
-            got_text.set()
-            if not hushed():
-                self.speaker.feed(chunk, voice)
-            self.bus.emit("partial", agent=agent.name, text=chunk)
-
-        started = time.monotonic()
         try:
-            def on_activity(desc: str) -> None:
-                self.bus.emit("activity", agent=agent.name, text=desc)
-
-            reply = agent.ask(text, on_chunk=on_chunk, on_activity=on_activity)
-            if not hushed():
-                self.speaker.flush(voice)
-            self.bus.emit("transcript", role="agent", agent=agent.name, text=reply,
-                          seconds=round(time.monotonic() - started, 1), session=agent.session_id)
+            if step is not None and step.exchange.closed:
+                raise TurnCancelled(f"{agent.label}: stopped")  # you hung up just before it began
+            if step is not None and step.kind == "ask":
+                self._answer_step(agent, text, step, on_activity, steps)
+                return
+            reply = self._talk(agent, text, exchange, step, hushed, on_activity, got_text)
+            if reply or step is None:  # nothing for you when it only wrote to another agent again
+                self.bus.emit("transcript", role="agent", agent=agent.name, text=reply,
+                              seconds=round(time.monotonic() - started, 1), session=agent.session_id)
+            self._work[agent.name] = team.Work(step.exchange.request if step else asked or text, steps, reply,
+                                               time.time())
+            if reply.rstrip().endswith("?"):
+                self._offered[agent.name] = team.named(reply, self.agents, agent.name)
         except TurnCancelled:
+            self._drop_exchange(exchange)
             self.bus.emit("cancelled", agent=agent.name)
             self.bus.emit("log", message=f"Stopped {agent.label}.")
         except AgentError as e:
             got_text.set()
+            self._drop_exchange(exchange)
             self.bus.emit("error", agent=agent.name, message=str(e))
             if not hushed():
                 self.speaker.flush(voice)
                 self.speaker.say("Sorry, something went wrong on my side. Check the HeyAgent window.", voice)
         except Exception as e:  # never let one bad turn kill the daemon
             got_text.set()
+            self._drop_exchange(exchange)
             self.bus.emit("error", agent=agent.name, message=f"{type(e).__name__}: {e}")
         finally:
             got_text.set()
             self._last_activity = time.monotonic()
+            self._step = None
             self._turn_agent = None
-            self.command({"cmd": "turn_done", "agent": agent.name})  # also sends what was queued meanwhile
+            # Also sends what was queued meanwhile, and goes on with what agents do together.
+            self.command({"cmd": "turn_done", "agent": agent.name})
             self.bus.emit("snapshot", **self.snapshot())
+
+    def _drop_exchange(self, exchange: team.Exchange | None) -> None:
+        """The agent that asked can't go on, so nobody would read the answers."""
+        if exchange is not None:
+            exchange.close()
+
+    def _talk(self, agent: Agent, text: str, exchange: team.Exchange | None, step: team.Step | None,
+              hushed: Callable[[], bool], on_activity: Callable[[str], None], got_text: threading.Event) -> str:
+        """A turn whose reply is for you. Messages to other agents in it are taken out and passed on."""
+        voice = self.voice_for(agent.name)
+        # After an answer from another agent, wait with speaking: only the final result is worth hearing,
+        # and whether this is it shows at the end, when the reply has no new message in it.
+        hold = step is not None
+        split = None
+        if exchange is not None:
+            names = {written: n for written, n in team.aliases(self.agents).items() if n in exchange.others}
+            split = team.Reply(names, whole=getattr(agent, "chunk_joiner", "") == " ")
+
+        def show(piece: str) -> None:
+            if not piece:
+                return
+            got_text.set()
+            if not hold and not hushed():
+                self.speaker.feed(piece, voice)
+            self.bus.emit("partial", agent=agent.name, text=piece)
+
+        reply = agent.ask(text, on_chunk=lambda piece: show(split.feed(piece) if split else piece),
+                          on_activity=on_activity)
+        if split is None:
+            if not hushed():
+                self.speaker.flush(voice)
+            return reply
+        show(split.finish())
+        reply, letters = split.shown, split.letters
+        sent = exchange.send(letters)
+        if letters and sent < len(letters):
+            self._team_ended(exchange)
+        if not reply and sent and not hold:
+            reply = f"I'll ask {' and '.join(self.agents[x.to].label for x in letters)}."
+            show(reply)
+        elif not reply and letters and not sent:
+            reply = "I have to stop here. What the others said is in the HeyAgent window."
+            self.bus.emit("partial", agent=agent.name, text=reply)
+        # You may have moved on to another agent while these two were busy; then it stays on screen.
+        if hold and not sent and not exchange.pending and self.active == agent.name and not hushed():
+            self.speaker.feed(reply, voice)
+        if not hushed():
+            self.speaker.flush(voice)
+        return reply
+
+    def _answer_step(self, agent: Agent, text: str, step: team.Step, on_activity: Callable[[str], None],
+                     steps: list[str]) -> None:
+        """A turn for another agent: nothing is spoken, and a failure is an answer too."""
+        started, failed = time.monotonic(), False
+        try:
+            answer = agent.ask(text, on_activity=on_activity)
+        except TurnCancelled:
+            raise
+        except Exception as e:
+            answer, failed = f"It could not do this: {e}", True
+        lead = step.exchange.lead
+        if not failed:
+            done = self._work[agent.name] = team.Work(step.text, steps, answer, time.time())
+            self._told[(lead, agent.name)] = done.when
+        step.exchange.answer(agent.name, answer)
+        self.bus.emit("team_message", kind="answer", agent=agent.name, to=lead, label=agent.label,
+                      to_label=self.agents[lead].label, text=answer, count=step.count, limit=step.exchange.limit,
+                      failed=failed, seconds=round(time.monotonic() - started, 1))
 
     def _on_utterance(self, audio: np.ndarray) -> None:
         sr = self.cfg["audio"]["sample_rate"]
@@ -651,7 +820,7 @@ class Engine:
 
     # ------------------------------------------------------------------ loop
     def _tick_state(self) -> None:
-        thinking = self._turn_agent is not None
+        thinking = self._turn_agent is not None or bool(self._exchanges)  # also between two agents' turns
         # An agent often talks while it still works ("Let me check that"). What you hear counts, also
         # in the short gap between two sentences.
         speaking = self.speaker.audible or (self.speaker.busy and (self.state == "speaking" or not thinking))

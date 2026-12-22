@@ -122,7 +122,6 @@ def test_windows_and_pynput_codes():
     assert hotkey.windows_vk(key) == 0x48
     assert hotkey.windows_mods(mods) == 0x4000 | 0x1 | 0x2 | 0x4
     assert hotkey.windows_vk("f9") == 0x78 and hotkey.windows_vk("space") == 0x20
-    assert hotkey.pynput_combo(mods, key) == "<ctrl>+<alt>+<shift>+h"
     assert hotkey.pretty("alt+ctrl+h") == "Ctrl + Alt + H"
 
 
@@ -243,7 +242,7 @@ def test_resting_the_mouse_on_the_bubble_opens_its_controls(window):
     assert not b._hover and b._page is None and not b._agents_at
 
 
-def test_only_the_cloud_can_be_clicked_not_the_glow_around_it(window):
+def test_only_the_bubble_can_be_clicked_not_the_glow_around_it(window):
     b = window
     b.run(0.2)
     from PySide6.QtCore import QPointF
@@ -411,3 +410,136 @@ def test_barge_in_clears_caption_and_shows_hearing():
     assert m.caption == "" and not m.expanded
     m.apply({"type": "state", "state": "listening", "agent": "claude"})
     assert m.effective_state == "hearing"
+
+
+# ------------------------------------------------------------------ 1.1.0: round again, and fixes
+
+
+def test_the_combo_with_shift_does_not_also_fire_the_one_without():
+    fired = []
+    m = hotkey.ComboMatcher({hotkey.parse("ctrl+alt+h"): lambda: fired.append("next"),
+                             hotkey.parse("ctrl+alt+shift+h"): lambda: fired.append("previous"),
+                             hotkey.parse("ctrl+pageup"): lambda: fired.append("up")})
+    for held in (["ctrl", "alt"], ["ctrl", "alt", "shift"]):
+        for name in [*held, "h", "h", "h"]:  # keeping it down repeats the key, but fires once
+            m.press(name)
+        for name in ["h", *held]:
+            m.release(name)
+    m.press("h")
+    m.release("h")
+    m.press("ctrl")
+    m.press("page_up")
+    assert fired == ["next", "previous", "up"]
+
+
+def test_switching_agents_does_nothing_while_heyagent_is_off(window):
+    m = model()
+    m.disconnect()
+    assert m.cycle(1) == [] and m.pick("codex") == [] and m.focus == "claude"
+    window.model.switched_at = time.monotonic()
+    assert window._strip_wanted()
+    window.model.disconnect()
+    assert not window._strip_wanted()
+
+
+def test_a_place_at_the_very_top_is_remembered(window):
+    from PySide6.QtCore import QPoint
+
+    geo = window._screen()
+    window._anchor = QPoint(geo.left() + 200, geo.top() - 50)  # dragged all the way up
+    window._keep_on_screen()
+    assert window._anchor.y() < geo.top()
+    window._save_anchor()
+    assert window._load_anchor() == window._anchor
+    window._anchor = QPoint(geo.right() + 900, geo.top() + 10)  # on a monitor that is gone
+    window._save_anchor()
+    assert window._load_anchor() == QPoint(geo.center().x(), geo.top() + 10)
+
+
+def test_a_drag_that_ends_out_of_sight_is_over(window):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QPointF, Qt
+
+    b = window
+    b._press, b._dragging = b._anchor, True
+    b.mouseMoveEvent(SimpleNamespace(position=lambda: QPointF(b._row), globalPosition=lambda: QPointF(0, 0),
+                                     buttons=lambda: Qt.MouseButton.NoButton))
+    assert b._press is None and not b._dragging
+
+
+def test_clicks_around_the_bubble_go_to_the_app_below(window, monkeypatch):
+    from PySide6.QtCore import QPointF
+
+    from heyagent.bubble import window as w
+
+    b, calls = window, []
+    monkeypatch.setattr(w, "pass_clicks", lambda _widget, through: calls.append(through))
+    b._can_pass_clicks = True
+    b.show()
+    b._mouse = QPointF(4, 4)  # in the window, but only next to the bubble
+    b.run(0.2)
+    b._mouse = QPointF(b._row)
+    b.run(0.2)
+    b._press, b._mouse = b._anchor, QPointF(4, 4)  # in the middle of a drag the bubble keeps the mouse
+    b.run(0.2)
+    assert calls == [True, False]
+
+
+def test_a_step_is_titled_with_the_agent_that_takes_it():
+    m = model(state="thinking", active="claude")
+    m.apply({"type": "activity", "agent": "codex", "text": "Reading a.py"})
+    assert m.pill().title == "CODEX · WORKING"
+
+
+def _bubble_process(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6.QtSvg")
+    import subprocess
+
+    from heyagent import bubble
+
+    monkeypatch.setenv("HEYAGENT_HOME", str(tmp_path))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    started = []
+    start = bubble.start_detached
+    monkeypatch.setattr(bubble, "start_detached", lambda cfg_path=None: started.append(start(cfg_path)) or started[-1])
+    return bubble, started, subprocess
+
+
+def test_toggle_opens_and_closes_a_real_bubble(tmp_path, monkeypatch):
+    bubble, started, _ = _bubble_process(tmp_path, monkeypatch)
+    try:
+        assert bubble.toggle() is True
+        assert bubble.is_open()
+        assert bubble.toggle() is False
+        assert started[0].wait(5) == 0 and not bubble.is_open()
+        assert bubble.toggle() is True  # and nothing left over closes the next one
+        time.sleep(0.6)
+        assert bubble.is_open() and len(started) == 2
+        assert bubble.toggle() is False
+    finally:
+        for proc in started:
+            proc.kill()
+            proc.wait()
+
+
+def test_toggle_says_why_no_bubble_opened(tmp_path, monkeypatch):
+    bubble, started, _ = _bubble_process(tmp_path, monkeypatch)
+    monkeypatch.setenv("QT_QPA_PLATFORM", "no-such-screen")
+    with pytest.raises(RuntimeError, match="didn't open. "):
+        bubble.toggle()
+    monkeypatch.setattr(bubble, "available", lambda: False)
+    with pytest.raises(RuntimeError, match="hey-agent\\[bubble\\]"):
+        bubble.toggle()
+
+
+def test_closing_the_window_ends_the_bubble(tmp_path, monkeypatch):
+    """It used to live on without a window, and then no new bubble could be opened."""
+    _bubble, _, subprocess = _bubble_process(tmp_path, monkeypatch)
+    import sys
+
+    code = ("from PySide6.QtCore import QTimer\nfrom PySide6.QtWidgets import QApplication\n"
+            "from heyagent import bubble, config\napp = QApplication([])\n"
+            "QTimer.singleShot(300, lambda: app.topLevelWidgets()[0].close())\n"
+            "raise SystemExit(bubble.run(config.load()))")
+    assert subprocess.run([sys.executable, "-c", code], timeout=20).returncode == 0

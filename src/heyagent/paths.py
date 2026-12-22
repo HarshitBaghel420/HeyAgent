@@ -39,5 +39,9 @@ def control_path() -> Path:
     return data_dir() / "control.json"
 
 
+def web_path() -> Path:
+    return data_dir() / "web.json"
+
+
 def log_path() -> Path:
     return data_dir() / "heyagent.log"

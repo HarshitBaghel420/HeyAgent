@@ -4,7 +4,7 @@ import time
 
 from heyagent.stage import Stage
 from heyagent.tui import ApprovalScreen, Choice, HelpScreen, HeyAgentApp, VoiceScreen
-from heyagent.tui_widgets import AgentRow, AgentTab, ChatRow, ChatView, Key, Steps
+from heyagent.tui_widgets import AgentRow, AgentTab, ChatRow, ChatView, Key, Steps, TeamNote
 
 
 class FakeClient:
@@ -279,7 +279,8 @@ def test_the_window_reconnects_when_the_daemon_is_back(monkeypatch):
         client.close()  # the daemon goes away
         for _ in range(100):
             await pilot.pause(0.02)
-            if app.client is fresh:
+            # The old rows go away a moment after the new client is in place.
+            if app.client is fresh and len(app.query(AgentRow)) == 1:
                 break
         assert app.connected and app.client is fresh and app.selected == "codex"
         assert [r.agent_name for r in app.query(AgentRow)] == ["codex"]
@@ -339,7 +340,7 @@ def test_the_picture_follows_the_voice():
         assert stage.lively is not quiet
 
     def spread(state_):
-        """How much more changes next to the cloud than at the edge, just after a sound starts."""
+        """How much more changes next to the bubble than at the edge, just after a sound starts."""
         stage = Stage()
         stage.state, stage.color = state_, "#ffffff"
         silent = stage.paint(120, 20, 1.0).astype(int)
@@ -363,3 +364,53 @@ def test_no_character_in_the_ui_can_turn_into_an_emoji():
         assert not emoji & set(text), name
         assert not any(ord(c) >= 0x1F000 for c in text), name
 
+
+def test_messages_between_agents_show_in_the_chat():
+    async def check(app, pilot, client):
+        app.handle_event(state("thinking"))
+        ask = {"type": "team_message", "kind": "ask", "agent": "claude", "to": "codex", "text": "word " * 100,
+               "count": 1, "limit": 6}
+        app.handle_event({"type": "activity", "agent": "claude", "text": "Asking Codex", "team": True})
+        app.handle_event(ask)
+        app.handle_event({"type": "activity", "agent": "codex", "text": "Running npm test"})
+        await pilot.pause()
+        assert app.helper == "codex" and "with Codex" in str(app.query_one("#stage-label").render())
+        app.handle_event({**ask, "kind": "answer", "agent": "codex", "to": "claude", "text": "Fine.", "seconds": 2.0})
+        await pilot.pause()
+        asked, answered = app.query(TeamNote)
+        assert app.helper == "" and len(app.query(Steps)) == 1
+        assert "Claude Code → Codex" in str(asked.render()) and "click for all" in str(asked.render())
+        assert "Fine." in str(answered.render())
+        before = asked.region.height
+        await pilot.click(asked)
+        await pilot.pause()
+        assert asked.open and asked.region.height > before
+        # One that failed, from before this window opened, doesn't claim that someone is working.
+        app.handle_event({**ask, "replay": True})
+        assert app.helper == ""
+
+    with_app(check, size=(120, 50))
+
+
+def test_ctrl_b_opens_and_closes_the_bubble():
+    answers = [True, False, None, RuntimeError('Install it with:  pip install "hey-agent[bubble]"')]
+    said = []
+
+    def toggle():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def check(app, pilot, client):
+        app.notify = lambda message, **kw: said.append((kw["title"], message, kw["markup"]))
+        await pilot.press(*"hi")
+        for _ in range(4):
+            await pilot.press("ctrl+b")
+            await asyncio.sleep(0.1)
+        assert [title for title, _, _ in said] == ["Bubble is open", "Bubble is closed", "No bubble"]
+        assert "[bubble]" in said[2][1] and said[2][2] is False  # as markup, the brackets would vanish
+        assert app.query_one("#input").value == "hi" and client.sent == []
+        assert [k for k in app.query(Key) if k.action == "bubble"][0].display
+
+    with_app(check, size=(160, 40), toggle_bubble=toggle)
