@@ -93,6 +93,11 @@ DEFAULTS: dict[str, Any] = {
         "size": 60,  # cloud size in pixels (it is about 1.3x as wide)
         "position": "top",  # "top" (center) or "top-right"; dragging it remembers where you left it
     },
+    "web": {
+        # The HeyAgent page in your browser (`heyagent web`). Only this computer can open it.
+        "enabled": True,
+        "port": 4392,  # H-E-Y-A on a phone's keypad
+    },
     # Let Claude Code read the screen and use your apps with its own cursor, through Cua Driver
     # (free, open source: https://github.com/trycua/cua). Off by default. Needs approvals = "voice":
     # looking is free, every click / keystroke is asked out loud first.
@@ -255,6 +260,8 @@ speed = 1.05
 # Preview voices with `heyagent voices --play`. Favourites: af_heart, af_bella, am_michael,
 # am_fenrir, bf_emma, bm_george (very Jarvis), bm_fable
 
+[web]
+port = 4392   # the page in your browser, http://127.0.0.1:4392 (open it with `heyagent web`)
 
 [computer_use]
 # Let Claude read your screen and use your apps with its own cursor (needs Cua Driver:

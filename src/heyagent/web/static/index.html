@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>HeyAgent</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Talk to your coding agents.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#2b2523">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" id="favicon">
+<link rel="alternate icon" href="/favicon.ico" sizes="48x48">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="preload" href="/fonts/onest.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body data-mood="offline">
+<!--icons-->
+
+<main id="stage">
+  <header>
+    <h1><img src="/favicon.svg" alt="" width="30" height="30"><span>HeyAgent</span></h1>
+    <div id="agents" role="group" aria-label="Agents"></div>
+    <button class="plain" id="open-help" aria-label="Help" title="Help (?)"><svg><use href="#i-help"/></svg></button>
+  </header>
+
+  <div id="bubble">
+    <canvas aria-hidden="true"></canvas>
+    <button id="poke" tabindex="-1" aria-hidden="true"><svg><use href="#i-agent"/></svg></button>
+    <i id="helper" hidden><svg><use href="#i-agent"/></svg></i>
+  </div>
+
+  <div id="words">
+    <p id="mood" role="status"><span id="mood-text"></span> <span id="timer"></span></p>
+    <p id="line"></p>
+    <form id="ask" hidden>
+      <p id="ask-what"></p>
+      <pre id="ask-detail" tabindex="0"></pre>
+      <div class="answers">
+        <button type="button" data-answer="allow" class="yes"><svg><use href="#i-check"/></svg>Allow <kbd>Y</kbd></button>
+        <button type="button" data-answer="always">Always this call <kbd>A</kbd></button>
+        <button type="button" data-answer="deny"><svg><use href="#i-cross"/></svg>Deny <kbd>N</kbd></button>
+      </div>
+      <div id="ask-time" aria-hidden="true"><i></i></div>
+    </form>
+  </div>
+
+  <div id="controls">
+    <button id="mute" class="round"><b><svg><use href="#i-mic"/></svg></b><span>Mute</span></button>
+    <button id="main" class="round big"><b><svg><use href="#i-mic"/></svg></b><span>Talk</span></button>
+    <button id="hangup" class="round"><b><svg><use href="#i-hangup"/></svg></b><span>Hang up</span></button>
+  </div>
+</main>
+
+<section id="sheet" aria-label="Conversation">
+  <header>
+    <h2 id="who"></h2>
+    <button class="pill" id="open-voices" title="Pick a voice (V)"><svg><use href="#i-voice"/></svg><span id="voice-now"></span></button>
+    <button class="pill" id="new-session" title="Forget this conversation and start fresh"><svg><use href="#i-new"/></svg><span>New session</span></button>
+  </header>
+  <div id="log" role="log" tabindex="0" aria-label="Messages"></div>
+  <button id="jump" hidden><svg><use href="#i-down"/></svg>Latest</button>
+  <form id="composer">
+    <textarea id="text" rows="1" aria-label="Message" autocomplete="off" enterkeyhint="send"></textarea>
+    <button id="send" aria-label="Send"><svg><use href="#i-send"/></svg></button>
+  </form>
+</section>
+
+<dialog id="voices" aria-labelledby="voices-title">
+  <form method="dialog">
+    <header>
+      <h2 id="voices-title"></h2>
+      <button class="plain" value="close" aria-label="Close" formnovalidate><svg><use href="#i-cross"/></svg></button>
+    </header>
+    <p>Pick one to hear it. The icons show which agents use a voice now.</p>
+    <div id="voice-list" role="radiogroup" aria-labelledby="voices-title"></div>
+    <footer><button class="solid" id="use-voice" value="use"></button></footer>
+  </form>
+</dialog>
+
+<dialog id="help" aria-labelledby="help-title">
+  <form method="dialog">
+    <header>
+      <h2 id="help-title">How to use HeyAgent</h2>
+      <button class="plain" value="close" aria-label="Close"><svg><use href="#i-cross"/></svg></button>
+    </header>
+    <div class="columns">
+      <section>
+        <h3>Say</h3>
+        <dl id="help-say"></dl>
+      </section>
+      <section>
+        <h3>Press</h3>
+        <dl id="help-keys"></dl>
+      </section>
+    </div>
+    <section id="help-resume">
+      <h3>Go on in a terminal</h3>
+      <p class="command"><code id="resume"></code><button type="button" class="plain" id="copy-resume" aria-label="Copy"><svg><use href="#i-copy"/></svg></button></p>
+    </section>
+    <footer>
+      <span id="version"></span>
+      <button type="button" class="quiet" id="shutdown"><svg><use href="#i-power"/></svg><span>Stop HeyAgent</span></button>
+    </footer>
+  </form>
+</dialog>
+
+<div id="locked" hidden>
+  <img src="/favicon.svg" alt="" width="72" height="72">
+  <h1>Open this page from your terminal</h1>
+  <p id="locked-why"></p>
+  <p class="command"><code>heyagent web</code><button type="button" class="plain" id="copy-web" aria-label="Copy"><svg><use href="#i-copy"/></svg></button></p>
+  <p>That signs this browser in, and it stays signed in. Whoever has this page can talk to your coding agents and say yes for you, so it doesn't open for just anyone on this computer.</p>
+</div>
+
+<div id="toast" role="status" hidden></div>
+</body>
+</html>
