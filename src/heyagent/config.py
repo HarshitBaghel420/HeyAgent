@@ -86,6 +86,13 @@ DEFAULTS: dict[str, Any] = {
         "elevenlabs_voice_id": "JBFqnCBsd6RMkjVDRZzb",
         "elevenlabs_model": "eleven_flash_v2_5",
     },
+    "team": {
+        # Agents may write to each other, over text, when you name another one: "Hey Claude, have Codex
+        # review this". They only do it for your request, and both limits start over when you speak.
+        "enabled": True,
+        "max_messages": 6,  # messages to other agents for one request
+        "max_minutes": 20,
+    },
     "bubble": {
         # The floating agent bubble (`heyagent bubble`). These keys work from any app.
         "next_agent_key": "ctrl+alt+h",
@@ -255,6 +262,10 @@ speed = 1.05
 # Preview voices with `heyagent voices --play`. Favourites: af_heart, af_bella, am_michael,
 # am_fenrir, bf_emma, bm_george (very Jarvis), bm_fable
 
+[team]
+# "Hey Claude, have Codex review this": agents write to each other over text, never by voice
+enabled = true
+max_messages = 6   # messages to other agents for one request, then they have to stop
 
 [computer_use]
 # Let Claude read your screen and use your apps with its own cursor (needs Cua Driver:

@@ -4,7 +4,7 @@ import time
 
 from heyagent.stage import Stage
 from heyagent.tui import ApprovalScreen, Choice, HelpScreen, HeyAgentApp, VoiceScreen
-from heyagent.tui_widgets import AgentRow, AgentTab, ChatRow, ChatView, Key, Steps
+from heyagent.tui_widgets import AgentRow, AgentTab, ChatRow, ChatView, Key, Steps, TeamNote
 
 
 class FakeClient:
@@ -363,3 +363,30 @@ def test_no_character_in_the_ui_can_turn_into_an_emoji():
         assert not emoji & set(text), name
         assert not any(ord(c) >= 0x1F000 for c in text), name
 
+
+
+def test_messages_between_agents_show_in_the_chat():
+    async def check(app, pilot, client):
+        app.handle_event(state("thinking"))
+        ask = {"type": "team_message", "kind": "ask", "agent": "claude", "to": "codex", "text": "word " * 100,
+               "count": 1, "limit": 6}
+        app.handle_event({"type": "activity", "agent": "claude", "text": "Asking Codex", "team": True})
+        app.handle_event(ask)
+        app.handle_event({"type": "activity", "agent": "codex", "text": "Running npm test"})
+        await pilot.pause()
+        assert app.helper == "codex" and "with Codex" in str(app.query_one("#stage-label").render())
+        app.handle_event({**ask, "kind": "answer", "agent": "codex", "to": "claude", "text": "Fine.", "seconds": 2.0})
+        await pilot.pause()
+        asked, answered = app.query(TeamNote)
+        assert app.helper == "" and len(app.query(Steps)) == 1
+        assert "Claude Code → Codex" in str(asked.render()) and "click for all" in str(asked.render())
+        assert "Fine." in str(answered.render())
+        before = asked.region.height
+        await pilot.click(asked)
+        await pilot.pause()
+        assert asked.open and asked.region.height > before
+        # One that failed, from before this window opened, doesn't claim that someone is working.
+        app.handle_event({**ask, "replay": True})
+        assert app.helper == ""
+
+    with_app(check, size=(120, 50))

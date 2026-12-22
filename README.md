@@ -19,6 +19,7 @@
 - **Natural voices, not robotic ones.** Uses [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), an open model whose voices sound close to commercial ones, with a different voice per agent.
 - **Synced sessions.** Each agent keeps one persistent session. Talk to Claude by voice, then run `claude --resume <id>` and continue the same conversation by typing (and the other way round).
 - **Feels like a call.** Every agent gets an injected prompt so it answers in short, spoken sentences. Replies start playing after the first sentence, you can interrupt by talking, and you don't repeat the wake word mid-conversation.
+- **Agents that work together.** Say "have Codex review this" and Claude and Codex sync up over text, with hard limits so they can't loop.
 - **Low power.** While idle, only a tiny loudness check runs on the microphone. Nothing heavy runs until someone speaks.
 - **Windows first, works everywhere.** Pure Python on top of PortAudio, so it runs in any Windows, macOS or Linux terminal.
 
@@ -49,7 +50,8 @@ The first run downloads the speech models once (Whisper `small.en`, about 250 MB
 4. **Tools and approvals:** the agent uses all its normal tools (editing files, running commands, MCP servers). You see each step live in the TUI ("Running npm test", "Editing auth.py"). Before Claude Code runs a command or changes a file, it asks out loud, for example "Claude wants to run npm install. Yes or no?" Say **"yes"** (or "yeah", "sure", "go ahead", "do it", "no problem"...), **"no"** (or "wait", "not now"...) or **"yes, always"** (allows that tool for the rest of the call), or press Y / A / N on the card that pops up. A short chime confirms your answer; if HeyAgent didn't catch it, it asks once more.
 5. **Interrupt:** start talking while it speaks and it stops to listen (barge-in, best with headphones), or press `Esc` in the TUI.
 6. **Switch:** say "Hey Gemini" mid-call to hand over to another agent.
-7. **Hang up:** say "bye" or "that's all", or just stay quiet for 12 seconds.
+7. **Team up:** say "have Codex review this" and the agents sort it out over text, then you hear the result. See [Agents working together](#agents-working-together).
+8. **Hang up:** say "bye" or "that's all", or just stay quiet for 12 seconds.
 
 ## Commands
 
@@ -98,6 +100,33 @@ The HeyAgent cloud shows what is going on (sleeping, listening, hearing you, thi
 | `Ctrl+Q` | Close the TUI (HeyAgent keeps listening) |
 
 You can also type in the box at the bottom; the reply is still spoken.
+
+## Agents working together
+
+Name another agent and the one you're talking to can put it to work: "Hey Claude, fix the login bug and have Codex review it", "ask Gemini and Codex which approach is better", "work on this with the others".
+
+```
+ you          "Have Codex review my change."
+ Claude       "Sure, asking Codex."                                    spoken
+ Claude → Codex    Review src/auth.py in ~/code/app. I changed ...     text only
+ Codex → Claude    Line 42 breaks on an empty password ...             text only
+ Claude       "Codex found a bug with empty passwords. I fixed it."    spoken
+```
+
+- **They never talk out loud to each other.** What they write is on screen, in the TUI and in the log. You hear the first line and the final result, from the agent you're talking to.
+- **They can't get stuck in a loop.** Only something you say starts it. Only the agent you talk to can send messages; the others just answer. Each request has at most 6 messages and 20 minutes, and saying the same thing twice ends it. Then the agent has to stop and tell you where things stand.
+- **You stay in charge.** `Esc` or "bye" stops all of them. What you say while they work goes first. Claude Code still asks for your OK before it runs or changes something, also when another agent asked for it (unless you said "always" in this call). The other CLIs follow their own permission settings, as always.
+- **They know what the other did.** Say "Hey Codex, check what Claude just did" and Codex gets Claude's last request, steps and reply along with your question.
+- **Only the agents you name.** What the agents write to each other goes to those agents' AI services. An agent that you pay per use (`type = "anthropic"`) never joins unless you name it.
+
+They take turns, so two agents never change the same files at the same moment. Each keeps its own session and works in its own `workdir`, so point them at the same project if they should share files. Every message is a turn on that agent's plan.
+
+```toml
+[team]
+enabled = true
+max_messages = 6    # messages to other agents for one request
+max_minutes = 20
+```
 
 ## The floating bubble
 
@@ -334,6 +363,7 @@ mic, minus the wake word.
 ```
 src/heyagent/
   engine.py          the voice loop: idle -> listening -> thinking -> speaking, barge-in
+  team.py            messages between agents, and the limits that keep them from looping
   agents/            one adapter per agent CLI: claude-code, codex, gemini, opencode, cline, anthropic
   speech/vad.py      the low-power loudness gate and turn detection
   speech/wake.py     "hey <agent>" matching (whisper) and openWakeWord

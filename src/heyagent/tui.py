@@ -269,6 +269,7 @@ class HelpScreen(ModalScreen[None]):
         ("just keep talking", "no wake word needed during a call"),
         ("talk over the agent", "it stops and listens"),
         ("“hey codex”", "switch to another agent mid-call"),
+        ("“have codex review this”", "agents write to each other and work together"),
         ("“yes” · “no” · “yes, always”", "answer when it asks for permission"),
         ("“bye”", "hang up"),
     ]
@@ -379,6 +380,7 @@ class HeyAgentApp(App):
         self.hearing = False
         self.transcribing = False
         self.activity = ""
+        self.helper = ""  # the agent that is working for the one you talk to
         self._last_error = ""
         self._last_error_t = 0.0
         self._stop_asked = 0.0
@@ -560,6 +562,17 @@ class HeyAgentApp(App):
                 chat.message(info, color, text, when, queued=bool(ev.get("queued")) and not replay)
             else:
                 chat.answer(info, color, text, when, ev.get("seconds"))
+        elif t == "team_message":
+            asks = ev.get("kind") == "ask"
+            self.helper = str(ev.get("to")) if asks and not replay else ""
+            self.activity = ""
+            note = f"{ev.get('count')} of {ev.get('limit')}" if asks else "failed" if ev.get("failed") else ""
+            if not asks and not ev.get("failed") and ev.get("seconds") is not None:
+                note = f"{ev['seconds']:g}s"
+            chat.team(self._label(who), self._label(ev.get("to")), (color, self._color_of(ev.get("to"))),
+                      str(ev.get("text", "")), note)
+        elif t == "activity" and ev.get("team"):
+            return  # the message itself follows
         elif t == "activity":
             self.activity = str(ev.get("text", ""))
             chat.step(color, self.activity)
@@ -609,6 +622,7 @@ class HeyAgentApp(App):
             self.thinking_since = time.monotonic()
         elif new in ("idle", "listening"):
             self.thinking_since = None
+            self.helper = ""
             self.activity = ""
             if self.state not in ("idle", "listening"):
                 self._say("")
@@ -740,6 +754,9 @@ class HeyAgentApp(App):
         label.append(STATE_LABEL.get(state, state.upper()), style=f"bold {MUTED if calm else color}")
         if self.active and state != "offline":
             label.append("  ·  ", style=FAINT).append(self._label(self.active), style=f"bold {TEXT}")
+        if self.helper and state == "thinking":
+            label.append(" with ", style=FAINT).append(self._label(self.helper),
+                                                       style=f"bold {self._color_of(self.helper)}")
         if self.thinking_since and state in ("thinking", "speaking", "approval"):
             spent = int(now - self.thinking_since)
             label.append(f"  {spent // 60}:{spent % 60:02d}", style=FAINT)

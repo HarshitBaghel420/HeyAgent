@@ -24,6 +24,8 @@ def format_event(ev: dict[str, Any]) -> str | None:
     if t == "transcript":
         who = "you" if ev.get("role") == "user" else agent
         return f"[{who}] {ev.get('text', '')}"
+    if t == "team_message":
+        return f"[{agent} -> {ev.get('to')}] {ev.get('text', '')}"
     if t == "wake":
         return f"* {ev.get('label')} is listening"
     if t == "sleep":

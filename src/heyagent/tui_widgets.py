@@ -426,6 +426,45 @@ class Steps(Static):
         self.update(t)
 
 
+class TeamNote(Static):
+    """What one agent wrote to another. Long ones show their start; a click opens the rest."""
+
+    DEFAULT_CSS = """
+    TeamNote { height: auto; width: 1fr; margin: 0 6 1 6; padding: 0 1; }
+    """
+    SHORT = 220
+
+    def __init__(self, sender: str, receiver: str, tints: tuple[str, str], text: str, note: str) -> None:
+        super().__init__()
+        self.sender, self.receiver, self.tints = sender, receiver, tints
+        self.text, self.note = text.strip(), note
+        self.open = False
+
+    def on_mount(self) -> None:
+        self.styles.border_left = ("outer", self.tints[0])
+        self.styles.background = mix(BG, self.tints[0], 0.07)
+        self._draw()
+
+    def on_click(self) -> None:
+        self.open = not self.open
+        self._draw()
+
+    def _draw(self) -> None:
+        t = Text()
+        t.append(self.sender, style=f"bold {self.tints[0]}").append(" → ", style=FAINT)
+        t.append(self.receiver, style=f"bold {self.tints[1]}")
+        if self.note:
+            t.append(f"  {self.note}", style=FAINT)
+        flat = " ".join(self.text.split())
+        if self.open or (len(flat) <= self.SHORT and "\n" not in self.text):
+            t.append(f"\n{self.text}", style=MUTED)
+        else:
+            t.append(f"\n{flat[: self.SHORT].rstrip()}{'…' if len(flat) > self.SHORT else ''}", style=MUTED)
+            if len(flat) > self.SHORT:
+                t.append("  click for all of it", style=FAINT)
+        self.update(t)
+
+
 class Suggestion(Static):
     """An example request; a click puts it in the message box."""
 
@@ -555,6 +594,12 @@ class ChatView(VerticalScroll):
             row = ChatRow(info, color, False, text, when)
             row.note = note
             self._add(row)
+
+    def team(self, sender: str, receiver: str, colors: tuple[str, str], text: str, note: str = "") -> None:
+        """A message between two agents."""
+        self.finish("done")
+        self.reply = None
+        self._add(TeamNote(sender, receiver, colors, text, note))
 
     def finish(self, outcome: str) -> None:
         if self.steps is not None:
