@@ -1,4 +1,4 @@
-"""The animated picture in the terminal UI: the HeyAgent cloud with sound running through it.
+"""The animated picture in the terminal UI: the HeyAgent bubble with sound running through it.
 
 Everything is painted into a small RGB image. The terminal shows two pixels per character cell with
 half blocks (the upper one as text color, the lower one as background), which makes them square.
@@ -13,11 +13,7 @@ from functools import lru_cache
 
 import numpy as np
 
-# The cloud of the floating bubble: three puffs on a flat base, in the same units.
-PUFFS = ((17.0, 29.5, 12.5), (35.0, 21.5, 14.5), (48.0, 31.0, 11.0))
-BASE = (32.0, 35.4, 21.0, 6.7)  # center x, center y, half width, half height
-CENTER = (32.0, 25.0)
-CLOUD_W, CLOUD_H = 54.5, 35.0
+RADIUS = 17.5  # of the bubble, in its own units
 
 QUIET = {"idle", "muted", "offline"}
 HISTORY = 160
@@ -39,14 +35,6 @@ def _box(x, y, cx, cy, hw, hh, r):
     """Distance to a rounded box."""
     qx, qy = np.abs(x - cx) - hw + r, np.abs(y - cy) - hh + r
     return np.hypot(np.maximum(qx, 0), np.maximum(qy, 0)) + np.minimum(np.maximum(qx, qy), 0) - r
-
-
-def cloud_distance(x, y):
-    """Distance to the cloud's edge in cloud units, negative inside."""
-    d = _box(x, y, *BASE, BASE[3])
-    for cx, cy, r in PUFFS:
-        d = np.minimum(d, np.hypot(x - cx, y - cy) - r)
-    return d
 
 
 def _icon_distance(kind: str, x, y, stroke: float):
@@ -79,7 +67,7 @@ def _icon_distance(kind: str, x, y, stroke: float):
 @lru_cache(maxsize=64)
 def icon_mask(kind: str, size: int, sub_x: int = 0, sub_y: int = 0) -> np.ndarray:
     """How much of each pixel the icon covers (0..1), for a size x size picture. `sub` shifts it by
-    quarter pixels, so it sits exactly in the middle of the cloud."""
+    quarter pixels, so it sits exactly in the middle of the bubble."""
     n = 6  # samples per pixel and axis
     axis = (np.arange((size + 1) * n) + 0.5) / n
     y, x = np.meshgrid((axis - sub_y / 4) * 24 / size, (axis - sub_x / 4) * 24 / size, indexing="ij")
@@ -134,16 +122,15 @@ class Stage:
 
         quiet = state in QUIET
         breath = math.sin(t * (1.1 if quiet else 1.9))
-        scale = height * (0.70 if height > 12 else 0.74) / CLOUD_H
+        scale = height * (0.70 if height > 12 else 0.74) / (2 * RADIUS)
         scale *= 1 + 0.02 * breath + (0.09 * self._level if state == "speaking" else 0.04 * self._level)
         mid_x, mid_y = width / 2, height * 0.5 + 0.2 * breath
-        ux = (x - mid_x) / scale + CENTER[0]
-        uy = (y - mid_y) / scale + CENTER[1]
-        d = cloud_distance(ux, uy) * scale  # in pixels
+        ux, uy = (x - mid_x) / scale / RADIUS, (y - mid_y) / scale / RADIUS  # -1..1 across the bubble
+        d = (np.hypot(ux, uy) - 1) * RADIUS * scale  # to its edge in pixels, negative inside
 
         self._bars(out, d, x, y, mid_x, color, back, t, scale)
 
-        # Glow around the cloud.
+        # Glow around the bubble.
         glow = {"idle": 0.10, "muted": 0.0, "offline": 0.0}.get(state, 0.26 + 0.22 * self._level)
         if glow:
             spread = height * 0.16
@@ -157,14 +144,13 @@ class Stage:
                 a = 0.34 * (1 - p) ** 1.5 * np.exp(-((d - p * reach) / 0.75) ** 2) * (d > 0)
                 out += (color - out) * a[..., None]
 
-        # The cloud itself, lit from above.
-        light = np.clip((uy - 7) / CLOUD_H, 0, 1)
-        top = color + (255 - color) * 0.30
-        bottom = color * 0.74
-        body = top + (bottom - top) * light[..., None]
+        # The bubble itself: a ball, lit from the top left like the floating one.
+        light = np.clip(np.hypot(ux + 0.32, uy + 0.44) / 1.55, 0, 1)[..., None]
+        bright, dark = color + (255 - color) * 0.36, color * 0.66
+        body = np.where(light < 0.5, bright + (color - bright) * light * 2, color + (dark - color) * (light * 2 - 1))
         if state in ("thinking", "transcribing"):  # a sheen that sweeps across
-            pos = (t * 0.75) % 1.6 * 80 - 24
-            sheen = 0.50 * np.exp(-(((ux + uy * 0.5) - pos - 12) / 8.0) ** 2)
+            pos = (t * 0.75) % 1.6 * 4 - 2.2
+            sheen = 0.50 * np.exp(-((ux + uy * 0.5 - pos) / 0.42) ** 2)
             body += (255 - body) * sheen[..., None]
         cover = np.clip(0.5 - d, 0, 1)[..., None]
         out += (body - out) * cover
@@ -179,7 +165,7 @@ class Stage:
         size = int(round(23 * scale))
         if size < 7:  # too few pixels to be more than a blot
             return
-        left, top = mid_x - size / 2 + 0.4 * scale, mid_y - size / 2 + 0.5 * scale
+        left, top = mid_x - size / 2, mid_y - size / 2
         ix, iy = int(math.floor(left)), int(math.floor(top))
         mask = icon_mask(kind, size, int((left - ix) * 4), int((top - iy) * 4))
         h, w = out.shape[:2]
@@ -193,8 +179,8 @@ class Stage:
 
     @staticmethod
     def _orbit(out, x, y, mid_x, mid_y, scale, d, color, t) -> None:
-        """Three sparks circling the cloud while an agent works; they pass behind it."""
-        rx, ry = CLOUD_W * 0.5 * scale + 4, CLOUD_H * 0.24 * scale
+        """Three sparks circling the bubble while an agent works; they pass behind it."""
+        rx, ry = RADIUS * scale + 5, RADIUS * 0.42 * scale
         bright = color + (255 - color) * 0.45
         for i in range(3):
             for back in range(5):  # a short tail
@@ -206,9 +192,9 @@ class Stage:
                 out += (bright - out) * np.clip(dot, 0, 1)[..., None]
 
     def _bars(self, out, d, x, y, mid_x, color, back, t, scale) -> None:
-        """A waveform on both sides. Your voice runs in towards the cloud, the agent's runs out of it."""
+        """A waveform on both sides. Your voice runs in towards the bubble, the agent's runs out of it."""
         height, width = out.shape[:2]
-        start = CLOUD_W / 2 * scale + max(3.0, height * 0.22)
+        start = RADIUS * scale + max(3.0, height * 0.22)
         count = int((width / 2 - start) // 2)
         if count < 3:
             return

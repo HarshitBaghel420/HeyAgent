@@ -61,10 +61,39 @@ def windows_mods(mods: frozenset[str]) -> int:
     return value
 
 
-def pynput_combo(mods: frozenset[str], key: str) -> str:
-    names = {"ctrl": "<ctrl>", "alt": "<alt>", "shift": "<shift>", "win": "<cmd>"}
-    k = key if len(key) == 1 else f"<{key}>"
-    return "+".join([names[m] for m in MODIFIERS if m in mods] + [k])
+_PYNPUT_NAMES = {"escape": "esc", "pageup": "page_up", "pagedown": "page_down"}
+_PYNPUT_MODS = {"ctrl": "ctrl", "alt": "alt", "shift": "shift", "cmd": "win"}
+
+
+class ComboMatcher:
+    """Calls back when a key goes down with exactly the given modifiers held.
+
+    pynput's own hotkeys fire as soon as the keys of a combo are down, whatever else is held. So
+    Ctrl+Alt+Shift+H (previous) also counted as Ctrl+Alt+H (next), and the two cancelled out.
+    """
+
+    def __init__(self, combos: dict[tuple[frozenset[str], str], Callable[[], None]]) -> None:
+        self.combos = {(mods, _PYNPUT_NAMES.get(key, key)): cb for (mods, key), cb in combos.items()}
+        self.mods: set[str] = set()
+        self.down: set[str] = set()
+
+    def press(self, name: str) -> None:
+        if name in _PYNPUT_MODS:
+            if not self.mods:
+                self.down.clear()  # a new combo starts; don't trip over a key whose release got lost
+            self.mods.add(_PYNPUT_MODS[name])
+            return
+        if name in self.down:
+            return  # held down: fire once
+        self.down.add(name)
+        callback = self.combos.get((frozenset(self.mods), name))
+        if callback:
+            callback()
+
+    def release(self, name: str) -> None:
+        if name in _PYNPUT_MODS:
+            self.mods.discard(_PYNPUT_MODS[name])
+        self.down.discard(name)
 
 
 class GlobalHotkeys:
@@ -150,9 +179,16 @@ class GlobalHotkeys:
         except Exception as e:  # e.g. no X display, or Wayland without X access
             self.log(f"System-wide keys aren't available here ({e}). Scroll on the bubble to switch agents.")
             return False
-        mapping = {pynput_combo(mods, key): cb for (mods, key), cb in parsed.values()}
+        match = ComboMatcher({key: cb for key, cb in parsed.values()})
+
+        def name(key) -> str:  # noqa: ANN001
+            if isinstance(key, keyboard.Key):
+                return key.name.removesuffix("_l").removesuffix("_r").removesuffix("_gr")  # left or right: the same
+            return (getattr(key, "char", None) or "").lower()
+
         try:
-            listener = keyboard.GlobalHotKeys(mapping)
+            listener = keyboard.Listener(on_press=lambda k: match.press(name(k)),
+                                         on_release=lambda k: match.release(name(k)))
             listener.daemon = True
             listener.start()
         except Exception as e:

@@ -97,7 +97,7 @@ DEFAULTS: dict[str, Any] = {
         # The floating agent bubble (`heyagent bubble`). These keys work from any app.
         "next_agent_key": "ctrl+alt+h",
         "prev_agent_key": "ctrl+alt+shift+h",
-        "size": 60,  # cloud size in pixels (it is about 1.3x as wide)
+        "size": 60,  # its size in pixels
         "position": "top",  # "top" (center) or "top-right"; dragging it remembers where you left it
     },
     # Let Claude Code read the screen and use your apps with its own cursor, through Cua Driver
